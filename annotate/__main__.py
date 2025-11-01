@@ -19,38 +19,38 @@ api_key = os.getenv("OPENAI_API_KEY")
 if not api_key:
     raise EnvironmentError("OPENAI_API_KEY is missing in .env file")
 
-# (4) 明示的タイムアウト
+# (4) Explicit timeout
 client = OpenAI(api_key=api_key, timeout=60)
 
-# モデル/チャンク設定
+# Model and chunk settings
 MODEL_NAME = "gpt-4.1"
-# (1) トークン数チャンク分割の上限（入力側目安）
+# (1) Upper bound on tokens per chunk (input-side target)
 CHUNK_TOKENS = 2600
 ANNOTATION_TEMPERATURE = float(os.getenv("ANNOTATION_TEMPERATURE", "0.3"))
 
-# 出力まとめファイル名サフィックス
+# Output filename suffix
 OUTPUT_SUFFIX = "_annotated.txt"
 
-# _chunks を残すか（デフォルト削除）: "1" / "true" / "yes" で保持
+# Whether to keep chunk cache files (deleted by default); keep when env is "1" / "true" / "yes"
 KEEP_CHUNKS = os.getenv("KEEP_CHUNKS", "").lower() in ("1", "true", "yes")
 
-# ログ
+# Logging setup
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 
-# 語彙メモリ設定
+# Vocabulary memory settings
 VOCAB_MEMORY_PROMPT_LIMIT = 40
 VOCAB_MEMORY_STORE_LIMIT = 200
 VOCAB_MEMORY_SUFFIX = "_vocab_memory.json"
 
-# フットノート用のトークン余白（注釈が増えても崩れないように入力を絞る）
+# Token margin reserved for footnotes (shrink input to avoid overflow)
 FOOTNOTE_MARGIN_TOKENS = max(0, int(os.getenv("FOOTNOTE_MARGIN_TOKENS", "600")))
 MIN_EFFECTIVE_CHUNK_TOKENS = 200
 
-# 正規表現（参照/定義）
+# Regular expressions for references/definitions
 REF_PATTERN = re.compile(r"\[\^(\d+)\](?!:)")   # [^n]
 DEF_PATTERN = re.compile(r"\[\^(\d+)\]:")       # [^n]:
 
-# tiktoken（なければ語数フォールバック）
+# tiktoken support (fallback to word count if unavailable)
 try:
     import tiktoken
     def count_tokens(s: str, model: str = MODEL_NAME) -> int:
@@ -63,15 +63,15 @@ try:
 except Exception:
     TIKTOKEN_AVAILABLE = False
     def count_tokens(s: str, model: str = MODEL_NAME) -> int:
-        return max(1, len(s.split()))  # 荒めの代替
+        return max(1, len(s.split()))  # Rough fallback
 
 # =========================================
-# (1) トークン数ベースで安全にチャンク分割
+# (1) Safe chunking based on token counts
 # =========================================
 def split_into_token_chunks(text: str, max_tokens: int = CHUNK_TOKENS, model: str = MODEL_NAME) -> List[str]:
     """
-    段落単位でまとめ、合計トークン数が上限を超える前に区切る。
-    tiktokenがない場合は語数近似。
+    Group paragraphs and split before exceeding the token limit.
+    If tiktoken is unavailable, approximate via word counts.
     """
     effective_max_tokens = max(MIN_EFFECTIVE_CHUNK_TOKENS, max_tokens - FOOTNOTE_MARGIN_TOKENS)
     if effective_max_tokens < max_tokens:
@@ -95,7 +95,7 @@ def split_into_token_chunks(text: str, max_tokens: int = CHUNK_TOKENS, model: st
     return chunks
 
 # =========================================
-# (2) 原文保全：検証用ユーティリティ
+# (2) Source preservation utilities
 # =========================================
 FOOTNOTE_REF_RE = re.compile(r"\[\^\d+\]")  # [^n]
 FOOTNOTE_DEF_BLOCK_RE = re.compile(
@@ -116,7 +116,7 @@ EMOJI_PREFIXES = (
 )
 
 def strip_footnotes_for_compare(text: str) -> str:
-    """参照・定義を除去し、比較用に空白正規化"""
+    """Remove references and definitions, then normalize whitespace for comparison."""
     without_refs = FOOTNOTE_REF_RE.sub("", text)
     without_defs = FOOTNOTE_DEF_BLOCK_RE.sub("", without_refs)
     return re.sub(r"\s+", " ", without_defs).strip()
@@ -129,22 +129,22 @@ def _last_words(s: str, n: int = 8) -> str:
 
 def validate_preserve_source(src: str, annotated: str) -> bool:
     """
-    原文が一切削除/改変されていないことを（近似的に）検証。
-    1) 注釈を除去した出力に、原文（空白正規化）が「連続文字列として」含まれるか。
-    2) ダメなら本文の前後に紛れ込んだ余計な行を切り落として再判定（先頭/末尾のアンカー使用）。
+    Heuristically confirm that the source text remains intact.
+    1) After removing annotations, check if the normalized source appears as a contiguous substring.
+    2) If not, trim potential leading/trailing noise and retry (using first/last word anchors).
     """
     src_norm = re.sub(r"\s+", " ", src.strip())
 
-    # 参照・定義を除去
+    # Remove references and definition blocks
     body = FOOTNOTE_REF_RE.sub("", annotated)
     body = FOOTNOTE_DEF_BLOCK_RE.sub("", body)
     body_norm = re.sub(r"\s+", " ", body).strip()
 
-    # 厳密判定
+    # Strict check
     if src_norm in body_norm:
         return True
 
-    # 寛容再判定（前置/後置の余白除去）
+    # Lenient re-check (trim head/tail padding)
     fw = _first_words(src_norm)
     lw = _last_words(src_norm)
     start = body_norm.find(fw)
@@ -280,37 +280,37 @@ def vocab_memory_path(input_path: Path) -> Path:
     return input_path.with_name(input_path.stem + VOCAB_MEMORY_SUFFIX)
 
 # =========================================
-# (3) 脚注番号の安全正規化（初出順で採番＋右→左置換）
+# (3) Safe footnote renumbering (first appearance order + right-to-left replacement)
 # =========================================
 def normalize_footnotes_safe(text: str, start: int = 1) -> Tuple[str, int]:
     """
-    1) 左→右の「初出順」に基づいて old_id -> new_id を採番（[^1], [^2], ...）
-    2) 文字列置換はインデックスずれ防止のため 右→左 で実施
+    1) Assign old_id -> new_id based on first appearance from left to right.
+    2) Replace from right to left to avoid index shifts.
     """
-    # 参照と定義の出現位置を収集
+    # Collect positions of references and definitions
     ref_matches = [(m.start(), m.group(1), "ref") for m in re.finditer(r"\[\^(\d+)\](?!:)", text)]
     def_matches = [(m.start(), m.group(1), "def") for m in re.finditer(r"\[\^(\d+)\]:", text)]
 
-    # --- (A) 採番順の決定：左→右の初出順 ---
+    # --- (A) Decide numbering order: first appearance left-to-right ---
     order_seen = []
     seen_set = set()
-    for idx, old, kind in sorted(ref_matches, key=lambda x: x[0]):  # 左→右
+    for idx, old, kind in sorted(ref_matches, key=lambda x: x[0]):  # left-to-right
         if old not in seen_set:
             order_seen.append(old)
             seen_set.add(old)
-    for idx, old, kind in sorted(def_matches, key=lambda x: x[0]):  # 左→右
+    for idx, old, kind in sorted(def_matches, key=lambda x: x[0]):  # left-to-right
         if old not in seen_set:
             order_seen.append(old)
             seen_set.add(old)
 
-    # old_id -> new_id マッピング作成（1,2,3,...）
+    # Build old_id -> new_id map (1, 2, 3, ...)
     mapping = {}
     next_id = start
     for old in order_seen:
         mapping[old] = str(next_id)
         next_id += 1
 
-    # --- (B) 実置換：右→左（インデックスずれ防止）---
+    # --- (B) Perform replacements right-to-left to avoid index drift ---
     items = sorted(ref_matches + def_matches, key=lambda x: x[0], reverse=True)
     for idx, old, kind in items:
         new = mapping.get(old)
@@ -325,11 +325,11 @@ def normalize_footnotes_safe(text: str, start: int = 1) -> Tuple[str, int]:
     return text, next_id
 
 # =========================================
-# (4) 指数バックオフつき API 呼び出し
+# (4) API call with exponential backoff
 # =========================================
 def call_chat_with_backoff(messages, temperature=0.5, max_retries=6):
     """
-    429/5xx想定の指数バックオフ（jitter付き）。
+    Exponential backoff with jitter for anticipated 429/5xx responses.
     """
     delay = 1.5
     for attempt in range(max_retries):
@@ -352,7 +352,7 @@ def call_chat_with_backoff(messages, temperature=0.5, max_retries=6):
     raise RuntimeError("Exceeded max retries for API call")
 
 # =========================================
-# 既存ロジック（ジャンル検出・ガイダンス）
+# Existing logic (genre detection and guidance)
 # =========================================
 def detect_genre_intro(text: str) -> str:
     messages = [
@@ -385,7 +385,7 @@ def get_genre_guidance(genre: str) -> str:
     }
     return guidance_map.get(genre, guidance_map["other"])
 
-# 余計な出力を禁止するガード
+# Guardrail to prevent extra output
 OUTPUT_FORMAT_GUARD = """
 Output format (strict):
 - Output ONLY the annotated text.
@@ -459,7 +459,7 @@ def make_prompt(chunk: str, genre_guidance: str, recent_vocab: List[str]) -> str
     ).format(chunk=chunk, recent_vocab_block=recent_block)
 
 # =========================================
-# (4) バックオフ対応の注釈呼び出し＋(2)原文保全チェック
+# (4) Annotation call with backoff + (2) source preservation check
 # =========================================
 def annotate_chunk_with_prompt(chunk: str, prompt_template: str) -> str:
     messages = [
@@ -480,7 +480,7 @@ def annotate_chunk_with_prompt(chunk: str, prompt_template: str) -> str:
     if not content:
         raise RuntimeError("Empty response from OpenAI")
 
-    # 原文保全検証（失敗時は例外→外側のリトライ戦略に委ねる設計も可）
+    # Validate source preservation (raise so the outer loop can retry)
     if not validate_preserve_source(chunk, content):
         raise RuntimeError("Model modified or dropped source text")
     if not validate_footnote_emojis(content):
@@ -488,10 +488,10 @@ def annotate_chunk_with_prompt(chunk: str, prompt_template: str) -> str:
     return content
 
 # =========================================
-# (7) キャッシュ & レジューム
-#  - 各チャンク結果をファイルに保存
-#  - 再実行時は存在するものをスキップ
-#  - 最終結合時に脚注を全体再正規化して連番化
+# (7) Cache and resume
+#  - Store each chunk result in a file
+#  - Skip existing chunks on rerun when resume is enabled
+#  - Renormalize footnotes across the entire document at the end
 # =========================================
 def cache_dir_for_file(input_path: Path) -> Path:
     return input_path.with_name(input_path.stem + "_chunks")
@@ -535,20 +535,20 @@ def process_file(file_path: str, resume: bool = True):
             logging.info(f"Keeping both files. Writing to: {new_path.name}")
             output_path = new_path
 
-    # 入力読み込み
+    # Read input
     input_text = input_path.read_text(encoding="utf-8")
 
-    # ジャンル検出
+    # Detect genre
     logging.info("Detecting genre from intro...")
     genre = detect_genre_intro(input_text)
     guidance = get_genre_guidance(genre)
     logging.info(f"Detected genre: {genre} | Guidance: {guidance}")
 
-    # チャンク分割（トークン数）
+    # Split into chunks (token-based)
     chunks = split_into_token_chunks(input_text, max_tokens=CHUNK_TOKENS, model=MODEL_NAME)
     logging.info(f"Total chunks: {len(chunks)}")
 
-    # 各チャンクを個別に処理（キャッシュ利用）
+    # Process each chunk (reuse cache when possible)
     for i, chunk in enumerate(chunks, start=1):
         cpath = cache_chunk_path(cache_dir, i)
         if resume and cpath.exists() and cpath.stat().st_size > 0:
@@ -560,18 +560,18 @@ def process_file(file_path: str, resume: bool = True):
 
         logging.info(f"[{i}/{len(chunks)}] annotating...")
         recent_vocab = memory.recent(VOCAB_MEMORY_PROMPT_LIMIT)
-        # プロンプト生成
+        # Build prompt
         prompt = make_prompt(chunk, guidance, recent_vocab)
 
-        # バックオフ付き呼び出し＋原文保全検証
-        # 原文保全で失敗したら数回リトライ（簡易）
+        # Call with backoff + source preservation validation
+        # Retry a few times if preservation fails
         tries, success = 0, False
         last_err = None
         while tries < 3 and not success:
             tries += 1
             try:
                 annotated = annotate_chunk_with_prompt(chunk, prompt)
-                # (3) チャンク内の脚注番号の被りを先に正規化（後で全体再正規化するが安全のため）
+                # Normalize footnote numbers within the chunk first (safety before global renumbering)
                 annotated_norm, _ = normalize_footnotes_safe(annotated, start=1)
                 cpath.write_text(annotated_norm, encoding="utf-8")
                 if memory.update_from_text(annotated_norm):
@@ -584,7 +584,7 @@ def process_file(file_path: str, resume: bool = True):
         if not success:
             raise RuntimeError(f"Failed to annotate chunk {i}: {last_err}")
 
-    # まとめて結合 → ドキュメント全体で脚注番号を**再**正規化
+    # Combine chunks and renumber footnotes for the entire document
     logging.info("Combining chunks & renumbering footnotes across the document...")
     annotated_chunks = []
     for i in range(1, len(chunks) + 1):
@@ -605,7 +605,7 @@ def process_file(file_path: str, resume: bool = True):
     output_path.write_text(combined, encoding="utf-8")
     logging.info(f"✅ Annotated output saved to: {output_path}")
 
-    # 成功時にキャッシュ削除（KEEP_CHUNKSが無ければ）
+    # Remove cache directory after success unless KEEP_CHUNKS is set
     if not KEEP_CHUNKS:
         try:
             shutil.rmtree(cache_dir)
@@ -618,7 +618,7 @@ def process_file(file_path: str, resume: bool = True):
 # =========================================
 def main():
     import argparse
-    global CHUNK_TOKENS  # 先頭で宣言
+    global CHUNK_TOKENS  # declared near the top
     p = argparse.ArgumentParser()
     p.add_argument("input_file", help="Path to the input file")
     p.add_argument("--no-resume", action="store_true", help="Ignore cache and re-run all chunks")
