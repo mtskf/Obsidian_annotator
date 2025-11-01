@@ -32,6 +32,7 @@ It reads `.txt` files, splits them into ~700-word chunks, auto-detects the **gen
 - Caches token counts so repeated chunking stays fast even on large inputs
 - Reuses pre-serialized OpenAI payloads so retry loops avoid redundant work
 - Auto-scales OpenAI timeouts for GPT-4.1 so long chunks finish reliably
+- Streams via the OpenAI Responses API for tighter latency and clearer errors
 
 - Outputs `.txt` files with **Obsidian-style** footnotes like:
 

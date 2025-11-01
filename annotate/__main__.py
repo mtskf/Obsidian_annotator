@@ -79,7 +79,7 @@ client = OpenAI(api_key=api_key, timeout=API_TIMEOUT)
 
 # API endpoints
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-CHAT_COMPLETIONS_URL = f"{OPENAI_BASE_URL}/chat/completions"
+RESPONSES_URL = f"{OPENAI_BASE_URL}/responses"
 OPENAI_ORGANIZATION = os.getenv("OPENAI_ORGANIZATION") or os.getenv("OPENAI_ORG")
 
 # Regular expressions for references/definitions
@@ -126,20 +126,80 @@ def _make_request_headers() -> dict:
         headers["OpenAI-Organization"] = OPENAI_ORGANIZATION
     return headers
 
-def _post_chat_completion(serialized_payload: Union[str, bytes]) -> dict:
-    if isinstance(serialized_payload, str):
-        payload_bytes = serialized_payload.encode("utf-8")
-    else:
-        payload_bytes = serialized_payload
+def _messages_to_responses_input(messages: List[dict]) -> List[dict]:
+    formatted = []
+    for message in messages:
+        role = message.get("role", "user")
+        content = message.get("content", "")
+        segments = []
+        if isinstance(content, str):
+            segments.append({"type": "text", "text": content})
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, str):
+                    segments.append({"type": "text", "text": part})
+                elif isinstance(part, dict):
+                    if part.get("type") == "text" and "text" in part:
+                        segments.append({"type": "text", "text": part["text"]})
+                    elif "text" in part:
+                        segments.append({"type": "text", "text": str(part["text"])})
+                else:
+                    segments.append({"type": "text", "text": str(part)})
+        else:
+            segments.append({"type": "text", "text": str(content)})
+        formatted.append({"role": role, "content": segments})
+    return formatted
+
+def _post_responses_stream(serialized_payload: Union[str, bytes]) -> str:
+    payload_bytes = serialized_payload.encode("utf-8") if isinstance(serialized_payload, str) else serialized_payload
+    headers = _make_request_headers()
+    headers["Accept"] = "text/event-stream"
     request = urllib.request.Request(
-        CHAT_COMPLETIONS_URL,
+        RESPONSES_URL,
         data=payload_bytes,
-        headers=_make_request_headers(),
+        headers=headers,
         method="POST",
     )
+
+    chunks: List[str] = []
     with urllib.request.urlopen(request, timeout=API_TIMEOUT) as response:
-        data = response.read()
-    return json.loads(data.decode("utf-8"))
+        for raw_line in response:
+            line = raw_line.decode("utf-8", "ignore").strip()
+            if not line or not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                break
+            try:
+                event = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+
+            event_type = event.get("type") or event.get("object")
+            if event_type == "response.output_text.delta":
+                delta = event.get("delta")
+                if isinstance(delta, str):
+                    chunks.append(delta)
+            elif event_type == "response.output_text":
+                content = event.get("content") or event.get("output_text")
+                if isinstance(content, list):
+                    text_parts = []
+                    for item in content:
+                        if isinstance(item, dict) and item.get("type") == "output_text" and "text" in item:
+                            text_parts.append(item["text"])
+                        elif isinstance(item, dict) and "text" in item:
+                            text_parts.append(item["text"])
+                        elif isinstance(item, str):
+                            text_parts.append(item)
+                    if text_parts:
+                        chunks.append("".join(text_parts))
+                elif isinstance(content, str):
+                    chunks.append(content)
+            elif event_type == "response.error":
+                detail = event.get("error") or event
+                raise RuntimeError(f"OpenAI response error: {detail}")
+
+    return "".join(chunks)
 
 def _to_namespace(obj):
     if isinstance(obj, dict):
@@ -406,14 +466,17 @@ def call_chat_with_backoff(messages, temperature=0.5, max_retries=6):
     """
     payload = {
         "model": MODEL_NAME,
-        "messages": messages,
+        "input": _messages_to_responses_input(messages),
         "temperature": temperature,
+        "modalities": ["text"],
+        "stream": True,
     }
     serialized_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     delay = 1.5
     for attempt in range(max_retries):
         try:
-            raw = _post_chat_completion(serialized_payload)
+            text = _post_responses_stream(serialized_payload)
+            raw = {"choices": [{"message": {"content": text}}]}
             return _to_namespace(raw)
         except urllib.error.HTTPError as e:
             status = e.code
