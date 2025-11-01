@@ -7,7 +7,7 @@
 
 **Obsidian_annotator** is a lightweight, no-frills tool for English learners—especially Japanese speakers—who want to deeply understand English texts with the help of GPT-powered **inline footnote annotations**.
 
-It reads `.txt` files, splits them into ~550-word chunks, auto-detects the **genre**, applies genre-specific annotation guidance, and sends each chunk to GPT-4.1 to generate easy-to-understand annotations in **Obsidian-style footnotes**.
+It reads `.txt` files, splits them into ~700-word chunks, auto-detects the **genre**, applies genre-specific annotation guidance, and sends each chunk to GPT-4.1 to generate easy-to-understand annotations in **Obsidian-style footnotes**.
 
 ---
 
@@ -72,8 +72,8 @@ Each footnote definition **must start with exactly one** of the emojis above.
 
 | Setting | How to change | Default | Purpose |
 |---------|---------------|---------|---------|
-| `--chunk-tokens` | CLI flag | `2600` | Base token cap per chunk before annotations are added (tuned for GPT-4.1). |
-| `FOOTNOTE_MARGIN_TOKENS` | Env var | `600` | Reserved annotation budget; effective cap is `chunk_tokens - margin` (never below 200). |
+| `--chunk-tokens` | CLI flag | `3400` | Base token cap per chunk before annotations are added (tuned for GPT-4.1). |
+| `FOOTNOTE_MARGIN_TOKENS` | Env var | `300` | Reserved annotation budget; effective cap is `chunk_tokens - margin` (never below 200). |
 | `ANNOTATION_TEMPERATURE` | Env var | `0.3` | Sampling temperature for annotation prompts; lower values reduce wording drift. |
 | `KEEP_CHUNKS` | Env var (`1/true/yes`) | disabled | Keep chunk cache files after a successful run for inspection. |
 

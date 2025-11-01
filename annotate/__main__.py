@@ -25,7 +25,7 @@ client = OpenAI(api_key=api_key, timeout=60)
 # Model and chunk settings
 MODEL_NAME = "gpt-4.1"
 # (1) Upper bound on tokens per chunk (input-side target)
-CHUNK_TOKENS = 2600
+CHUNK_TOKENS = 3400
 ANNOTATION_TEMPERATURE = float(os.getenv("ANNOTATION_TEMPERATURE", "0.3"))
 
 # Output filename suffix
@@ -43,7 +43,7 @@ VOCAB_MEMORY_STORE_LIMIT = 200
 VOCAB_MEMORY_SUFFIX = "_vocab_memory.json"
 
 # Token margin reserved for footnotes (shrink input to avoid overflow)
-FOOTNOTE_MARGIN_TOKENS = max(0, int(os.getenv("FOOTNOTE_MARGIN_TOKENS", "600")))
+FOOTNOTE_MARGIN_TOKENS = max(0, int(os.getenv("FOOTNOTE_MARGIN_TOKENS", "300")))
 MIN_EFFECTIVE_CHUNK_TOKENS = 200
 
 # Regular expressions for references/definitions
