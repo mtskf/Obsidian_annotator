@@ -5,9 +5,13 @@ import json
 import random
 import logging
 import shutil
+import urllib.request
+import urllib.error
 from collections import OrderedDict
+from http import HTTPStatus
 from pathlib import Path
-from typing import List, Tuple, Set
+from types import SimpleNamespace
+from typing import List, Tuple, Set, Union
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -21,7 +25,8 @@ if not api_key:
     raise EnvironmentError("OPENAI_API_KEY is missing in .env file")
 
 # (4) Explicit timeout
-client = OpenAI(api_key=api_key, timeout=60)
+API_TIMEOUT = int(os.getenv("OPENAI_TIMEOUT", "60"))
+client = OpenAI(api_key=api_key, timeout=API_TIMEOUT)
 
 # Model and chunk settings
 MODEL_NAME = "gpt-4.1"
@@ -49,6 +54,11 @@ MIN_EFFECTIVE_CHUNK_TOKENS = 200
 
 # Token counting cache settings
 TOKEN_COUNT_CACHE_SIZE = max(32, int(os.getenv("TOKEN_COUNT_CACHE_SIZE", "4096")))
+
+# API endpoints
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+CHAT_COMPLETIONS_URL = f"{OPENAI_BASE_URL}/chat/completions"
+OPENAI_ORGANIZATION = os.getenv("OPENAI_ORGANIZATION") or os.getenv("OPENAI_ORG")
 
 # Regular expressions for references/definitions
 REF_PATTERN = re.compile(r"\[\^(\d+)\](?!:)")   # [^n]
@@ -84,6 +94,37 @@ def count_tokens(s: str, model: str = MODEL_NAME) -> int:
     if len(_token_count_cache) > TOKEN_COUNT_CACHE_SIZE:
         _token_count_cache.popitem(last=False)
     return tokens
+
+def _make_request_headers() -> dict:
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    if OPENAI_ORGANIZATION:
+        headers["OpenAI-Organization"] = OPENAI_ORGANIZATION
+    return headers
+
+def _post_chat_completion(serialized_payload: Union[str, bytes]) -> dict:
+    if isinstance(serialized_payload, str):
+        payload_bytes = serialized_payload.encode("utf-8")
+    else:
+        payload_bytes = serialized_payload
+    request = urllib.request.Request(
+        CHAT_COMPLETIONS_URL,
+        data=payload_bytes,
+        headers=_make_request_headers(),
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=API_TIMEOUT) as response:
+        data = response.read()
+    return json.loads(data.decode("utf-8"))
+
+def _to_namespace(obj):
+    if isinstance(obj, dict):
+        return SimpleNamespace(**{k: _to_namespace(v) for k, v in obj.items()})
+    if isinstance(obj, list):
+        return [_to_namespace(item) for item in obj]
+    return obj
 
 # =========================================
 # (1) Safe chunking based on token counts
@@ -351,24 +392,47 @@ def call_chat_with_backoff(messages, temperature=0.5, max_retries=6):
     """
     Exponential backoff with jitter for anticipated 429/5xx responses.
     """
+    payload = {
+        "model": MODEL_NAME,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    serialized_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     delay = 1.5
     for attempt in range(max_retries):
         try:
-            return client.chat.completions.create(
-                model=MODEL_NAME,
-                messages=messages,
-                temperature=temperature,
+            raw = _post_chat_completion(serialized_payload)
+            return _to_namespace(raw)
+        except urllib.error.HTTPError as e:
+            status = e.code
+            body = e.read().decode("utf-8", "ignore") if hasattr(e, "read") else str(e)
+            should_retry = status in (
+                HTTPStatus.TOO_MANY_REQUESTS,
+                HTTPStatus.BAD_GATEWAY,
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                HTTPStatus.GATEWAY_TIMEOUT,
             )
-        except Exception as e:
-            msg = str(e)
-            should_retry = any(code in msg for code in ["429", "502", "503", "504"])
-            if not should_retry and attempt >= 2:
-                raise
+            if not should_retry:
+                raise RuntimeError(f"OpenAI API error {status}: {body}") from e
             jitter = random.uniform(0.2, 0.6)
             sleep_for = delay + jitter
-            logging.warning(f"API error (attempt {attempt+1}/{max_retries}): {e} -> retry in {sleep_for:.1f}s")
+            logging.warning(
+                f"API error (attempt {attempt+1}/{max_retries}): HTTP {status} -> retry in {sleep_for:.1f}s"
+            )
             time.sleep(sleep_for)
             delay = min(delay * 1.7, 20.0)
+        except urllib.error.URLError as e:
+            if attempt >= max_retries - 1:
+                raise RuntimeError(f"OpenAI API network error: {e}") from e
+            jitter = random.uniform(0.2, 0.6)
+            sleep_for = delay + jitter
+            logging.warning(
+                f"Network error (attempt {attempt+1}/{max_retries}): {e} -> retry in {sleep_for:.1f}s"
+            )
+            time.sleep(sleep_for)
+            delay = min(delay * 1.7, 20.0)
+        except Exception as e:
+            raise RuntimeError(f"OpenAI API call failed: {e}") from e
     raise RuntimeError("Exceeded max retries for API call")
 
 # =========================================

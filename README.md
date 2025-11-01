@@ -30,6 +30,7 @@ It reads `.txt` files, splits them into ~700-word chunks, auto-detects the **gen
 - Uses a low sampling temperature for flashcard-friendly, consistent explanations
 - Includes strict GPT-4.1 editing safeguards so the original text remains untouched
 - Caches token counts so repeated chunking stays fast even on large inputs
+- Reuses pre-serialized OpenAI payloads so retry loops avoid redundant work
 
 - Outputs `.txt` files with **Obsidian-style** footnotes like:
 
