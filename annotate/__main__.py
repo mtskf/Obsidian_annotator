@@ -41,6 +41,10 @@ VOCAB_MEMORY_PROMPT_LIMIT = 40
 VOCAB_MEMORY_STORE_LIMIT = 200
 VOCAB_MEMORY_SUFFIX = "_vocab_memory.json"
 
+# フットノート用のトークン余白（注釈が増えても崩れないように入力を絞る）
+FOOTNOTE_MARGIN_TOKENS = max(0, int(os.getenv("FOOTNOTE_MARGIN_TOKENS", "400")))
+MIN_EFFECTIVE_CHUNK_TOKENS = 200
+
 # 正規表現（参照/定義）
 REF_PATTERN = re.compile(r"\[\^(\d+)\](?!:)")   # [^n]
 DEF_PATTERN = re.compile(r"\[\^(\d+)\]:")       # [^n]:
@@ -68,11 +72,19 @@ def split_into_token_chunks(text: str, max_tokens: int = CHUNK_TOKENS, model: st
     段落単位でまとめ、合計トークン数が上限を超える前に区切る。
     tiktokenがない場合は語数近似。
     """
+    effective_max_tokens = max(MIN_EFFECTIVE_CHUNK_TOKENS, max_tokens - FOOTNOTE_MARGIN_TOKENS)
+    if effective_max_tokens < max_tokens:
+        logging.info(
+            "Applying footnote margin: chunk tokens %s -> %s (margin %s)",
+            max_tokens,
+            effective_max_tokens,
+            FOOTNOTE_MARGIN_TOKENS,
+        )
     paragraphs = re.split(r'\n\s*\n', text.strip())
     chunks, cur, cur_tok = [], [], 0
     for p in paragraphs:
         tok = count_tokens(p, model=model)
-        if cur and cur_tok + tok > max_tokens:
+        if cur and cur_tok + tok > effective_max_tokens:
             chunks.append("\n\n".join(cur))
             cur, cur_tok = [], 0
         cur.append(p)
