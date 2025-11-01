@@ -589,7 +589,7 @@ Rules (hard):
    - idioms, phrasal verbs, collocations, cultural expressions
 3) Keep grammar notes SHORT; add only when structure itself blocks understanding.
 4) Use Obsidian footnotes strictly: inline [^n], and definitions at the end as "[^n]: ...".
-5) Provide brief Japanese gloss ONLY when it meaningfully improves understanding (subtle nuance, culture-specific usage, false friends, tricky polysemy, or idiomatic sense). Keep it short. If plain English is sufficient, omit Japanese.
+5) Provide brief Japanese gloss when it improves understanding (subtle nuance, culture-specific usage, false friends, tricky polysemy, or idiomatic sense). Keep it short. If plain English is sufficient, omit Japanese.
 6) Begin EVERY footnote definition with exactly one emoji chosen from {allowed_emojis}. No emoji → invalid.
 7) Do NOT invent or paraphrase content not present verbatim in the input; annotate only what actually appears in the text.
 8) Before submitting, double-check that the body text matches the input exactly (apart from inserted [^n] markers) and that all footnotes start with an allowed emoji.
