@@ -1,64 +1,319 @@
 import os
 import re
 import time
+import json
+import random
+import logging
+import shutil
 from pathlib import Path
 from typing import List, Tuple
-from textwrap import dedent
+
 from dotenv import load_dotenv
 from openai import OpenAI
 
-# Load environment variables
+# =========================================
+# Config & Setup
+# =========================================
 load_dotenv()
 api_key = os.getenv("OPENAI_API_KEY")
 if not api_key:
     raise EnvironmentError("OPENAI_API_KEY is missing in .env file")
-client = OpenAI(api_key=api_key)
 
-# --- Configuration ---
-CHUNK_SIZE = 600  # number of words per chunk
-MODEL_NAME = "gpt-4o"  # centralized model configuration
+# (4) 明示的タイムアウト
+client = OpenAI(api_key=api_key, timeout=60)
 
-# --- Precompiled regex patterns ---
-REF_PATTERN = re.compile(r"\[\^(\d+)\](?!:)")  # annotation reference
-DEF_PATTERN = re.compile(r"\[\^(\d+)\]:")      # annotation definition
+# モデル/チャンク設定
+MODEL_NAME = "gpt-4o"
+# (1) トークン数チャンク分割の上限（入力側目安）
+CHUNK_TOKENS = 3000
 
-# --- Retry decorator ---
-def retry(max_attempts=3, delay=5):
-    def decorator(func):
-        def wrapper(*args, **kwargs):
-            for attempt in range(max_attempts):
-                try:
-                    return func(*args, **kwargs)
-                except Exception as e:
-                    print(f"Error: {e} — retrying in {delay} seconds...")
-                    time.sleep(delay)
-            raise RuntimeError(f"Failed after {max_attempts} attempts")
-        return wrapper
-    return decorator
+# 出力まとめファイル名サフィックス
+OUTPUT_SUFFIX = "_annotated.txt"
 
+# _chunks を残すか（デフォルト削除）: "1" / "true" / "yes" で保持
+KEEP_CHUNKS = os.getenv("KEEP_CHUNKS", "").lower() in ("1", "true", "yes")
+
+# ログ
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+
+# 語彙メモリ設定
+VOCAB_MEMORY_PROMPT_LIMIT = 40
+VOCAB_MEMORY_STORE_LIMIT = 200
+VOCAB_MEMORY_SUFFIX = "_vocab_memory.json"
+
+# 正規表現（参照/定義）
+REF_PATTERN = re.compile(r"\[\^(\d+)\](?!:)")   # [^n]
+DEF_PATTERN = re.compile(r"\[\^(\d+)\]:")       # [^n]:
+
+# tiktoken（なければ語数フォールバック）
+try:
+    import tiktoken
+    def count_tokens(s: str, model: str = MODEL_NAME) -> int:
+        try:
+            enc = tiktoken.encoding_for_model(model)
+        except Exception:
+            enc = tiktoken.get_encoding("cl100k_base")
+        return len(enc.encode(s))
+    TIKTOKEN_AVAILABLE = True
+except Exception:
+    TIKTOKEN_AVAILABLE = False
+    def count_tokens(s: str, model: str = MODEL_NAME) -> int:
+        return max(1, len(s.split()))  # 荒めの代替
+
+# =========================================
+# (1) トークン数ベースで安全にチャンク分割
+# =========================================
+def split_into_token_chunks(text: str, max_tokens: int = CHUNK_TOKENS, model: str = MODEL_NAME) -> List[str]:
+    """
+    段落単位でまとめ、合計トークン数が上限を超える前に区切る。
+    tiktokenがない場合は語数近似。
+    """
+    paragraphs = re.split(r'\n\s*\n', text.strip())
+    chunks, cur, cur_tok = [], [], 0
+    for p in paragraphs:
+        tok = count_tokens(p, model=model)
+        if cur and cur_tok + tok > max_tokens:
+            chunks.append("\n\n".join(cur))
+            cur, cur_tok = [], 0
+        cur.append(p)
+        cur_tok += tok
+    if cur:
+        chunks.append("\n\n".join(cur))
+    return chunks
+
+# =========================================
+# (2) 原文保全：検証用ユーティリティ
+# =========================================
+FOOTNOTE_REF_RE = re.compile(r"\[\^\d+\]")  # [^n]
+FOOTNOTE_DEF_BLOCK_RE = re.compile(
+    r"\n\[\^\d+\]:(?:.*(?:\n(?!\[\^\d+\]:).*)*)?", re.DOTALL
+)
+FOOTNOTE_DEF_RE = re.compile(r"^\[\^\d+\]:(.*)$", re.MULTILINE)
+
+EMOJI_PREFIXES = (
+    "📚",  # vocab
+    "💓",  # emotion
+    "🔧",  # grammar
+    "🧠",  # idiom/nuance
+    "🗝️",  # symbolism
+    "🇯🇵",  # JP gloss
+    "🌍",  # culture
+    "🧩",  # interpretation
+    "⏳",  # tense/aspect
+)
+
+def strip_footnotes_for_compare(text: str) -> str:
+    """参照・定義を除去し、比較用に空白正規化"""
+    without_refs = FOOTNOTE_REF_RE.sub("", text)
+    without_defs = FOOTNOTE_DEF_BLOCK_RE.sub("", without_refs)
+    return re.sub(r"\s+", " ", without_defs).strip()
+
+def _first_words(s: str, n: int = 8) -> str:
+    return " ".join(s.split()[:n])
+
+def _last_words(s: str, n: int = 8) -> str:
+    return " ".join(s.split()[-n:])
+
+def validate_preserve_source(src: str, annotated: str) -> bool:
+    """
+    原文が一切削除/改変されていないことを（近似的に）検証。
+    1) 注釈を除去した出力に、原文（空白正規化）が「連続文字列として」含まれるか。
+    2) ダメなら本文の前後に紛れ込んだ余計な行を切り落として再判定（先頭/末尾のアンカー使用）。
+    """
+    src_norm = re.sub(r"\s+", " ", src.strip())
+
+    # 参照・定義を除去
+    body = FOOTNOTE_REF_RE.sub("", annotated)
+    body = FOOTNOTE_DEF_BLOCK_RE.sub("", body)
+    body_norm = re.sub(r"\s+", " ", body).strip()
+
+    # 厳密判定
+    if src_norm in body_norm:
+        return True
+
+    # 寛容再判定（前置/後置の余白除去）
+    fw = _first_words(src_norm)
+    lw = _last_words(src_norm)
+    start = body_norm.find(fw)
+    end = body_norm.rfind(lw)
+    if start != -1 and end != -1 and end > start:
+        window = body_norm[start:end + len(lw)]
+        if src_norm in window:
+            return True
+
+    return False
+
+def validate_footnote_emojis(text: str) -> bool:
+    """
+    Ensure every footnote definition begins with one of the required emojis.
+    """
+    matches = list(FOOTNOTE_DEF_RE.finditer(text))
+    if not matches:
+        return True  # nothing to validate (will be caught elsewhere if missing)
+    for m in matches:
+        content = m.group(1).lstrip()
+        if not content:
+            return False
+        if not content.startswith(EMOJI_PREFIXES):
+            return False
+    return True
+
+def vocab_memory_path(input_path: Path) -> Path:
+    return input_path.with_name(input_path.stem + VOCAB_MEMORY_SUFFIX)
+
+def load_vocab_memory(path: Path) -> List[str]:
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            terms = [str(t) for t in data if isinstance(t, str)]
+            if len(terms) > VOCAB_MEMORY_STORE_LIMIT:
+                terms = terms[-VOCAB_MEMORY_STORE_LIMIT:]
+            return terms
+    except Exception as e:
+        logging.warning(f"Failed to load vocab memory {path}: {e}")
+    return []
+
+def save_vocab_memory(path: Path, terms: List[str]) -> None:
+    try:
+        trimmed = terms[-VOCAB_MEMORY_STORE_LIMIT:]
+        path.write_text(json.dumps(trimmed, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as e:
+        logging.warning(f"Failed to save vocab memory {path}: {e}")
+
+def update_vocab_memory(memory_terms: List[str], memory_lower: set, new_terms: List[str]) -> bool:
+    updated = False
+    for term in new_terms:
+        clean = term.strip()
+        if not clean:
+            continue
+        key = clean.lower()
+        if key in memory_lower:
+            continue
+        memory_terms.append(clean)
+        memory_lower.add(key)
+        updated = True
+    if len(memory_terms) > VOCAB_MEMORY_STORE_LIMIT:
+        # Keep only the most recent entries
+        memory_terms[:] = memory_terms[-VOCAB_MEMORY_STORE_LIMIT:]
+        memory_lower.clear()
+        memory_lower.update(t.lower() for t in memory_terms)
+    return updated
+
+def extract_vocab_terms(text: str) -> List[str]:
+    terms = []
+    for match in FOOTNOTE_DEF_RE.finditer(text):
+        content = match.group(1).lstrip()
+        if not content:
+            continue
+        stripped = content
+        for emoji in EMOJI_PREFIXES:
+            if stripped.startswith(emoji):
+                stripped = stripped[len(emoji):].lstrip()
+                break
+        if not stripped:
+            continue
+        candidate = stripped
+        for sep in (":", "：", " - ", " — ", " – ", "—", "–"):
+            idx = candidate.find(sep)
+            if idx != -1:
+                candidate = candidate[:idx]
+                break
+        term = candidate.strip()
+        if term:
+            terms.append(term)
+    return terms
+
+# =========================================
+# (3) 脚注番号の安全正規化（初出順で採番＋右→左置換）
+# =========================================
+def normalize_footnotes_safe(text: str, start: int = 1) -> Tuple[str, int]:
+    """
+    1) 左→右の「初出順」に基づいて old_id -> new_id を採番（[^1], [^2], ...）
+    2) 文字列置換はインデックスずれ防止のため 右→左 で実施
+    """
+    # 参照と定義の出現位置を収集
+    ref_matches = [(m.start(), m.group(1), "ref") for m in re.finditer(r"\[\^(\d+)\](?!:)", text)]
+    def_matches = [(m.start(), m.group(1), "def") for m in re.finditer(r"\[\^(\d+)\]:", text)]
+
+    # --- (A) 採番順の決定：左→右の初出順 ---
+    order_seen = []
+    seen_set = set()
+    for idx, old, kind in sorted(ref_matches, key=lambda x: x[0]):  # 左→右
+        if old not in seen_set:
+            order_seen.append(old)
+            seen_set.add(old)
+    for idx, old, kind in sorted(def_matches, key=lambda x: x[0]):  # 左→右
+        if old not in seen_set:
+            order_seen.append(old)
+            seen_set.add(old)
+
+    # old_id -> new_id マッピング作成（1,2,3,...）
+    mapping = {}
+    next_id = start
+    for old in order_seen:
+        mapping[old] = str(next_id)
+        next_id += 1
+
+    # --- (B) 実置換：右→左（インデックスずれ防止）---
+    items = sorted(ref_matches + def_matches, key=lambda x: x[0], reverse=True)
+    for idx, old, kind in items:
+        new = mapping.get(old)
+        if not new:
+            new = mapping.setdefault(old, str(next_id)); next_id += 1
+        if kind == "def":
+            # "[^old]:" → "[^new]:"
+            text = text[:idx] + f"[^{new}]:" + text[idx + len(old) + 4:]
+        else:
+            # "[^old]" → "[^{new}]"
+            text = text[:idx] + f"[^{new}]" + text[idx + len(old) + 3:]
+    return text, next_id
+
+# =========================================
+# (4) 指数バックオフつき API 呼び出し
+# =========================================
+def call_chat_with_backoff(messages, temperature=0.5, max_retries=6):
+    """
+    429/5xx想定の指数バックオフ（jitter付き）。
+    """
+    delay = 1.5
+    for attempt in range(max_retries):
+        try:
+            return client.chat.completions.create(
+                model=MODEL_NAME,
+                messages=messages,
+                temperature=temperature,
+            )
+        except Exception as e:
+            msg = str(e)
+            should_retry = any(code in msg for code in ["429", "502", "503", "504"])
+            if not should_retry and attempt >= 2:
+                raise
+            jitter = random.uniform(0.2, 0.6)
+            sleep_for = delay + jitter
+            logging.warning(f"API error (attempt {attempt+1}/{max_retries}): {e} -> retry in {sleep_for:.1f}s")
+            time.sleep(sleep_for)
+            delay = min(delay * 1.7, 20.0)
+    raise RuntimeError("Exceeded max retries for API call")
+
+# =========================================
+# 既存ロジック（ジャンル検出・ガイダンス）
+# =========================================
 def detect_genre_intro(text: str) -> str:
-    response = client.chat.completions.create(
-        model=MODEL_NAME,
-        messages=[
-            {
-                "role": "system",
-                "content": "You are a helpful assistant that classifies the genre of English book excerpts."
-            },
-            {
-                "role": "user",
-                "content": (
-                    "Here is the beginning of a book. Based on the style, tone, and content, what is the most appropriate genre?\n\n"
-                    + text[:1000] +
-                    "\n\nChoose one from: literary fiction, sci-fi, fantasy, philosophy, biography, thriller, romance, academic writing, self-help, children's book, other. "
-                    "Reply with only: genre: [your_choice]"
-                )
-            }
-        ],
-        temperature=0.3
-    )
-    content = response.choices[0].message.content
-    match = re.search(r"genre:\s*(.+)", content, re.IGNORECASE)
-    return match.group(1).strip().lower() if match else "other"
+    messages = [
+        {"role": "system", "content": "You are a helpful assistant that classifies the genre of English book excerpts."},
+        {"role": "user", "content": (
+            "Here is the beginning of a book. Based on the style, tone, and content, what is the most appropriate genre?\n\n"
+            + text[:1000] +
+            "\n\nChoose one from: literary fiction, sci-fi, fantasy, philosophy, biography, thriller, romance, academic writing, self-help, children's book, other. "
+            "Reply with only: genre: [your_choice]"
+        )},
+    ]
+    resp = call_chat_with_backoff(messages, temperature=0.3)
+    content = resp.choices[0].message.content
+    m = re.search(r"genre:\s*(.+)", content, re.IGNORECASE)
+    return m.group(1).strip().lower() if m else "other"
 
 def get_genre_guidance(genre: str) -> str:
     guidance_map = {
@@ -76,153 +331,247 @@ def get_genre_guidance(genre: str) -> str:
     }
     return guidance_map.get(genre, guidance_map["other"])
 
+# 余計な出力を禁止するガード
+OUTPUT_FORMAT_GUARD = """
+Output format (strict):
+- Output ONLY the annotated text.
+- Do NOT add any headings, labels, quotes, code fences, or explanations.
+- The output must be: the original text with inline [^n] markers, then a blank line, then footnote definitions.
+- You may only insert [^n] markers into the original text and append new footnote definition lines; every other character (including whitespace and punctuation) must remain identical to the input chunk.
+- Start every footnote definition with exactly one emoji from: 📚 💓 🔧 🧠 🗝️ 🇯🇵 🌍 🧩 ⏳.
+""".strip()
+
 ANNOTATION_PROMPT_TEMPLATE_BASE = """Your role is to help me quickly and deeply understand English texts while improving my English skills.
 Follow the guidelines below to carefully examine the entire text sentence by sentence and add annotations when needed.
 Never skip or remove any part of the original text — even short lines or chapter titles like "Chapter no 8" must be preserved.
-Read each sentence in context and add annotations in **simple English** only when needed.
+Read each sentence in context and add annotations in **simple English**.
+
+Rules (hard):
+0) Preserve the input text exactly: you may only INSERT inline [^n] markers within the body and APPEND footnote definition lines at the end. Never delete, replace, reorder, or re-wrap any existing characters or whitespace.
+1) Multiple annotations per sentence are allowed. There is no strict upper limit, but avoid excessive repetition.
+2) Prioritise VOCABULARY and EXPRESSIONS that could confuse B2–C1 learners:
+   - uncommon or literary words
+   - figurative / metaphorical uses of common words
+   - idioms, phrasal verbs, collocations, cultural expressions
+3) Keep grammar notes SHORT; add only when structure itself blocks understanding.
+4) Use Obsidian footnotes strictly: inline [^n], and definitions at the end as "[^n]: ...".
+5) Provide brief Japanese gloss AFTER the English explanation when it adds nuance 🇯🇵 日本語補足は積極的にOK
+6) Begin EVERY footnote definition with exactly one emoji chosen from: 📚, 💓, 🔧, 🧠, 🗝️, 🇯🇵, 🌍, 🧩, ⏳. No emoji → invalid.
+7) Do NOT invent or paraphrase content not present verbatim in the input; annotate only what actually appears in the text.
+
+{output_format_guard}
+
+{recent_vocab_block}
 
 📘 Genre-specific focus: {genre_guidance}
 
 ---
 
 🔍 When to annotate:
-- Annotate any sentence that contains words, grammar, or meaning that may be confusing or unfamiliar even for CEFR B2 level learners (intermediate English).
-- Especially include vocabulary that is literary, uncommon, abstract, or emotional — even if it is not "very difficult".
-- For example:
-  - Emotional words (e.g., ache, tremble, haunted) or literary imagery
-  - Abstract or metaphorical expressions (e.g., "his body is his again")
-  - Long or grammatically complex sentences (e.g., omitted relative pronouns, inversion, causatives, subjunctive mood)
-  - Subtle psychological changes or emotional tone
-  - Important symbolic meaning in the story
-  - Cultural references that may not be familiar to Japanese learners
-  - Ambiguous idioms or logical implications
+- Annotate any word, phrase, or sentence that may feel subtle, abstract, literary, or unfamiliar.
+- Especially highlight:
+  - words that carry emotion or imagery
+  - metaphorical uses
+  - idiomatic or cultural nuances
+  - rare or precise vocabulary
+  - ambiguous expressions that can have multiple interpretations
 
 ---
 
 📝 Annotation style:
-
-- Add footnote markers (e.g. [^1]) immediately after the word, phrase, or sentence that needs annotation.
-- Write the footnote definitions at the end of the chunk using Obsidian-style syntax.
-- Use emojis to indicate type:
-  📚 (vocabulary), 💓 (emotion), 🔧 (grammar), 🗝️ (symbolism), 🇯🇵 (JP gloss),
-  🧠 (idiom/nuance), 🌍 (culture), 🧩 (interpretation), ⏳ (tense/aspect), 📖 (literary device),
-- Keep annotations short and simple. Do not use a polite or academic tone.
-- 🇯🇵 Japanese definitions should be placed **after** the English explanation, and only when they provide helpful nuance or clarity.
-- You may annotate words, expressions, or full sentences — based on learner value.
-- Avoid annotating the same item more than once per chunk.
-
-✅ Example:
-He felt a strange ache[^1] in his chest.
-...He tried to keep a straight face[^2], but his eyes betrayed him.
-She sat in silence, staring at the floor.[^3]
-
-[^1]: 📚 ache: dull, persistent pain  🇯🇵 うずくような痛み
-
-[^2]: 🧠 keep a straight face: try not to show emotion, usually laughter or sadness
-
-[^3]: 🧩 This sentence suggests emotional suppression or internal conflict
+- Add footnote markers (e.g. [^1]) immediately after the word or phrase.
+- Write footnotes at the end of the chunk in Obsidian style.
+- Emojis:
+  📚 vocab, 💓 emotion, 🔧 grammar, 🧠 idiom/nuance, 🗝️ symbolism, 🇯🇵 JP gloss, 🌍 culture, 🧩 interpretation, ⏳ tense/aspect
+- Keep each annotation concise but informative.
 
 ✍️ Text to annotate:
 
 {chunk}
 """.strip()
 
-def split_into_chunks(text: str, chunk_size: int = CHUNK_SIZE) -> List[str]:
-    paragraphs = re.split(r'\n\s*\n', text.strip())
-    chunks = []
-    current_chunk = []
-    current_length = 0
+def make_prompt(chunk: str, genre_guidance: str, recent_vocab: List[str]) -> str:
+    recent_block = ""
+    if recent_vocab:
+        recent_block = (
+            "🚫 Recently annotated vocabulary — skip unless the context clearly expresses a new sense: "
+            + ", ".join(recent_vocab)
+        )
+    return (
+        ANNOTATION_PROMPT_TEMPLATE_BASE
+        .replace("{genre_guidance}", genre_guidance)
+        .replace("{output_format_guard}", OUTPUT_FORMAT_GUARD)
+    ).format(chunk=chunk, recent_vocab_block=recent_block)
 
-    for para in paragraphs:
-        para_words = para.split()
-        if current_length + len(para_words) > chunk_size and current_chunk:
-            chunks.append("\n\n".join(current_chunk))
-            current_chunk = []
-            current_length = 0
-        current_chunk.append(para)
-        current_length += len(para_words)
-
-    if current_chunk:
-        chunks.append("\n\n".join(current_chunk))
-
-    return chunks
-
-@retry()
+# =========================================
+# (4) バックオフ対応の注釈呼び出し＋(2)原文保全チェック
+# =========================================
 def annotate_chunk_with_prompt(chunk: str, prompt_template: str) -> str:
-    prompt = prompt_template.format(chunk=chunk)
-    response = client.chat.completions.create(
-        model=MODEL_NAME,
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "You are a helpful and skilled AI English coach. "
-                    "Follow all instructions exactly. Use Obsidian-style footnotes. "
-                    "Do not annotate the same word or phrase more than once per chunk."
-                )
-            },
-            {"role": "user", "content": prompt}
-        ],
-        temperature=0.5
-    )
-    if not response.choices or not response.choices[0].message.content:
+    messages = [
+        {"role": "system", "content": (
+            "You are a helpful and skilled AI English coach. "
+            "Follow all instructions exactly. Use Obsidian-style footnotes. "
+            "Do not annotate the same word or phrase more than once per chunk. "
+            "Preserve the input text verbatim: you may only insert inline [^n] markers in-place and append footnote definition lines after the body. "
+            "Never delete, reorder, or alter any existing characters, including whitespace. "
+            "Every footnote definition must begin with exactly one emoji from this allowed set: 📚 💓 🔧 🧠 🗝️ 🇯🇵 🌍 🧩 ⏳."
+        )},
+        {"role": "user", "content": prompt_template},
+    ]
+    resp = call_chat_with_backoff(messages, temperature=0.5)
+    content = resp.choices[0].message.content or ""
+    if not content:
         raise RuntimeError("Empty response from OpenAI")
-    return response.choices[0].message.content
 
-def normalize_footnotes(text: str, start_number: int = 1) -> Tuple[str, int]:
-    refs = REF_PATTERN.findall(text)
-    defs = DEF_PATTERN.findall(text)
+    # 原文保全検証（失敗時は例外→外側のリトライ戦略に委ねる設計も可）
+    if not validate_preserve_source(chunk, content):
+        raise RuntimeError("Model modified or dropped source text")
+    if not validate_footnote_emojis(content):
+        raise RuntimeError("Footnote definitions missing required emoji prefix")
+    return content
 
-    mapping = {}
-    counter = start_number
+# =========================================
+# (7) キャッシュ & レジューム
+#  - 各チャンク結果をファイルに保存
+#  - 再実行時は存在するものをスキップ
+#  - 最終結合時に脚注を全体再正規化して連番化
+# =========================================
+def cache_dir_for_file(input_path: Path) -> Path:
+    return input_path.with_name(input_path.stem + "_chunks")
 
-    for old_id in sorted(set(refs + defs), key=int):
-        if old_id not in mapping:
-            mapping[old_id] = str(counter)
-            counter += 1
+def cache_chunk_path(cache_dir: Path, idx: int) -> Path:
+    return cache_dir / f"{idx:04d}.md"
 
-    for old, new in mapping.items():
-        text = re.sub(rf"\[\^{old}\]:", f"[^{new}]:", text)
-        text = re.sub(rf"\[\^{old}\](?!:)", f"[^{new}]", text)
+def prompt_yes_no(question: str) -> bool:
+    """Simple y/n prompt."""
+    while True:
+        answer = input(f"{question} (y/n): ").strip().lower()
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+        print("Please answer with 'y' or 'n'.")
 
-    return text, counter
+def next_available_output_path(path: Path) -> Path:
+    """Find a non-conflicting path when the default already exists."""
+    counter = 1
+    while True:
+        candidate = path.with_name(f"{path.stem}_{counter}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+        counter += 1
 
-def process_file(file_path: str):
+def process_file(file_path: str, resume: bool = True):
     input_path = Path(file_path)
-    output_path = input_path.with_name(input_path.stem + "_annotated.txt")
+    output_path = input_path.with_name(input_path.stem + OUTPUT_SUFFIX)
+    cache_dir = cache_dir_for_file(input_path)
+    cache_dir.mkdir(exist_ok=True)
+    memory_path = vocab_memory_path(input_path)
+    memory_terms = load_vocab_memory(memory_path)
+    memory_lower = {t.lower() for t in memory_terms}
 
     if output_path.exists():
-        print(f"⚠️ Warning: {output_path.name} already exists. Overwriting.")
+        logging.warning(f"Output exists: {output_path.name}")
+        if prompt_yes_no(f"Overwrite existing file '{output_path.name}'?"):
+            logging.info(f"Overwriting existing file: {output_path.name}")
+        else:
+            new_path = next_available_output_path(output_path)
+            logging.info(f"Keeping both files. Writing to: {new_path.name}")
+            output_path = new_path
 
+    # 入力読み込み
     input_text = input_path.read_text(encoding="utf-8")
-    chunks = split_into_chunks(input_text)
 
-    print("🔍 Detecting genre from intro...")
+    # ジャンル検出
+    logging.info("Detecting genre from intro...")
     genre = detect_genre_intro(input_text)
     guidance = get_genre_guidance(genre)
-    print(f"📘 Detected genre: {genre}")
-    print(f"🧭 Guidance: {guidance}")
+    logging.info(f"Detected genre: {genre} | Guidance: {guidance}")
 
-    prompt_template = ANNOTATION_PROMPT_TEMPLATE_BASE.replace("{genre_guidance}", guidance)
+    # チャンク分割（トークン数）
+    chunks = split_into_token_chunks(input_text, max_tokens=CHUNK_TOKENS, model=MODEL_NAME)
+    logging.info(f"Total chunks: {len(chunks)}")
 
+    # 各チャンクを個別に処理（キャッシュ利用）
+    for i, chunk in enumerate(chunks, start=1):
+        cpath = cache_chunk_path(cache_dir, i)
+        if resume and cpath.exists() and cpath.stat().st_size > 0:
+            logging.info(f"[{i}/{len(chunks)}] cache hit -> skip")
+            cached_text = cpath.read_text(encoding="utf-8")
+            if update_vocab_memory(memory_terms, memory_lower, extract_vocab_terms(cached_text)):
+                save_vocab_memory(memory_path, memory_terms)
+            continue
+
+        logging.info(f"[{i}/{len(chunks)}] annotating...")
+        recent_vocab = memory_terms[-VOCAB_MEMORY_PROMPT_LIMIT:]
+        # プロンプト生成
+        prompt = make_prompt(chunk, guidance, recent_vocab)
+
+        # バックオフ付き呼び出し＋原文保全検証
+        # 原文保全で失敗したら数回リトライ（簡易）
+        tries, success = 0, False
+        last_err = None
+        while tries < 3 and not success:
+            tries += 1
+            try:
+                annotated = annotate_chunk_with_prompt(chunk, prompt)
+                # (3) チャンク内の脚注番号の被りを先に正規化（後で全体再正規化するが安全のため）
+                annotated_norm, _ = normalize_footnotes_safe(annotated, start=1)
+                cpath.write_text(annotated_norm, encoding="utf-8")
+                if update_vocab_memory(memory_terms, memory_lower, extract_vocab_terms(annotated_norm)):
+                    save_vocab_memory(memory_path, memory_terms)
+                success = True
+            except Exception as e:
+                last_err = e
+                logging.warning(f"annotate retry {tries}/3 due to: {e}")
+                time.sleep(1.2 * tries + random.uniform(0, 0.5))
+        if not success:
+            raise RuntimeError(f"Failed to annotate chunk {i}: {last_err}")
+
+    # まとめて結合 → ドキュメント全体で脚注番号を**再**正規化
+    logging.info("Combining chunks & renumbering footnotes across the document...")
     annotated_chunks = []
-    footnote_counter = 1
+    for i in range(1, len(chunks) + 1):
+        cpath = cache_chunk_path(cache_dir, i)
+        if not cpath.exists():
+            raise FileNotFoundError(f"Missing cached chunk: {cpath}")
+        annotated_chunks.append(cpath.read_text(encoding="utf-8"))
 
-    for i, chunk in enumerate(chunks):
-        print(f"🔄 Processing chunk {i + 1}/{len(chunks)} ...")
-        annotated = annotate_chunk_with_prompt(chunk, prompt_template)
-        normalized, footnote_counter = normalize_footnotes(annotated, footnote_counter)
-        annotated_chunks.append(normalized)
+    combined_chunks = []
+    next_id = 1
+    for chunk_text in annotated_chunks:
+        chunk_norm, next_id = normalize_footnotes_safe(chunk_text, start=next_id)
+        combined_chunks.append(chunk_norm)
+    combined = "\n\n".join(combined_chunks)
 
-    output_path.write_text("\n\n".join(annotated_chunks), encoding="utf-8")
-    print(f"✅ Annotated output saved to: {output_path}")
+    save_vocab_memory(memory_path, memory_terms)
 
+    output_path.write_text(combined, encoding="utf-8")
+    logging.info(f"✅ Annotated output saved to: {output_path}")
+
+    # 成功時にキャッシュ削除（KEEP_CHUNKSが無ければ）
+    if not KEEP_CHUNKS:
+        try:
+            shutil.rmtree(cache_dir)
+            logging.info(f"🧹 Removed cache directory: {cache_dir}")
+        except Exception as e:
+            logging.warning(f"Could not remove cache directory {cache_dir}: {e}")
+
+# =========================================
+# CLI
+# =========================================
 def main():
     import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument("input_file", help="Path to the input file")
-    args = parser.parse_args()
-    process_file(args.input_file)
+    global CHUNK_TOKENS  # 先頭で宣言
+    p = argparse.ArgumentParser()
+    p.add_argument("input_file", help="Path to the input file")
+    p.add_argument("--no-resume", action="store_true", help="Ignore cache and re-run all chunks")
+    p.add_argument("--chunk-tokens", type=int, default=CHUNK_TOKENS, help="Target input tokens per chunk")
+    args = p.parse_args()
+
+    CHUNK_TOKENS = args.chunk_tokens
+
+    process_file(args.input_file, resume=not args.no_resume)
 
 if __name__ == "__main__":
     main()

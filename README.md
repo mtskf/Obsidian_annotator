@@ -64,7 +64,7 @@ git clone https://github.com/mtskf/Obsidian_annotator.git
 cd Obsidian_annotator
 
 # Optional: Create a virtual environment
-python -m venv venv
+python3 -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 
 # Install dependencies
