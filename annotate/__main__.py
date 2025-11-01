@@ -24,10 +24,6 @@ api_key = os.getenv("OPENAI_API_KEY")
 if not api_key:
     raise EnvironmentError("OPENAI_API_KEY is missing in .env file")
 
-# (4) Explicit timeout
-API_TIMEOUT = int(os.getenv("OPENAI_TIMEOUT", "60"))
-client = OpenAI(api_key=api_key, timeout=API_TIMEOUT)
-
 # Model and chunk settings
 MODEL_NAME = "gpt-4.1"
 # (1) Upper bound on tokens per chunk (input-side target)
@@ -54,6 +50,17 @@ MIN_EFFECTIVE_CHUNK_TOKENS = 200
 
 # Token counting cache settings
 TOKEN_COUNT_CACHE_SIZE = max(32, int(os.getenv("TOKEN_COUNT_CACHE_SIZE", "4096")))
+
+# Timeout settings (scaled for GPT-4.1 throughput)
+def _default_api_timeout() -> int:
+    # Roughly 30ms per input token plus a safety margin, clamped to reasonable bounds
+    scaled = int(CHUNK_TOKENS * 0.03)
+    return max(60, min(180, scaled))
+
+API_TIMEOUT = int(os.getenv("OPENAI_TIMEOUT", str(_default_api_timeout())))
+
+# (4) Explicit timeout
+client = OpenAI(api_key=api_key, timeout=API_TIMEOUT)
 
 # API endpoints
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
