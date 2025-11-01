@@ -24,10 +24,11 @@ It reads `.txt` files, splits them into ~550-word chunks, auto-detects the **gen
   - 🌍 Cultural references
   - 🧩 Subtle interpretation or logic
   - ⏳ Tense, mood, and aspect
-  - 🇯🇵 Japanese glosses (when helpful)
+- 🇯🇵 Japanese glosses (when helpful)
 - Remembers recently annotated terms so later chunks skip duplicate glosses unless the sense changes
 - Leaves extra token headroom per chunk so heavy-footnote sections stay intact
 - Uses a low sampling temperature for flashcard-friendly, consistent explanations
+- Includes strict GPT-4.1 editing safeguards so the original text remains untouched
 
 - Outputs `.txt` files with **Obsidian-style** footnotes like:
 

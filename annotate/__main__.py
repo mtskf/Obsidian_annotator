@@ -412,6 +412,7 @@ Rules (hard):
 5) Provide brief Japanese gloss AFTER the English explanation when it adds nuance 🇯🇵 日本語補足は積極的にOK
 6) Begin EVERY footnote definition with exactly one emoji chosen from: 📚, 💓, 🔧, 🧠, 🗝️, 🇯🇵, 🌍, 🧩, ⏳. No emoji → invalid.
 7) Do NOT invent or paraphrase content not present verbatim in the input; annotate only what actually appears in the text.
+8) Before submitting, double-check that the body text matches the input exactly (apart from inserted [^n] markers) and that all footnotes start with an allowed emoji.
 
 {output_format_guard}
 
@@ -463,12 +464,14 @@ def make_prompt(chunk: str, genre_guidance: str, recent_vocab: List[str]) -> str
 def annotate_chunk_with_prompt(chunk: str, prompt_template: str) -> str:
     messages = [
         {"role": "system", "content": (
-            "You are a helpful and skilled AI English coach. "
-            "Follow all instructions exactly. Use Obsidian-style footnotes. "
-            "Do not annotate the same word or phrase more than once per chunk. "
+            "You are GPT-4.1 operating in deterministic annotation mode for English-learning footnotes. "
+            "Follow every instruction exactly. "
+            "Use Obsidian-style footnotes and never annotate the same word or phrase more than once per chunk. "
             "Preserve the input text verbatim: you may only insert inline [^n] markers in-place and append footnote definition lines after the body. "
-            "Never delete, reorder, or alter any existing characters, including whitespace. "
-            "Every footnote definition must begin with exactly one emoji from this allowed set: 📚 💓 🔧 🧠 🗝️ 🇯🇵 🌍 🧩 ⏳."
+            "Never delete, reorder, or alter any existing characters, punctuation, whitespace, or line breaks. "
+            "Before replying, compare the input and your draft output to ensure they match character-for-character apart from the allowed insertions. "
+            "Every footnote definition must begin with exactly one emoji from this allowed set: 📚 💓 🔧 🧠 🗝️ 🇯🇵 🌍 🧩 ⏳. "
+            "If you cannot comply, reply with `ERROR: unable to annotate`."
         )},
         {"role": "user", "content": prompt_template},
     ]
