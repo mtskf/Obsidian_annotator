@@ -24,8 +24,10 @@ It reads `.txt` files, splits them into ~600-word chunks, auto-detects the **gen
   - 🌍 Cultural references
   - 🧩 Subtle interpretation or logic
   - ⏳ Tense, mood, and aspect
-  - 📖 Literary techniques or devices
   - 🇯🇵 Japanese glosses (when helpful)
+- Remembers recently annotated terms so later chunks skip duplicate glosses unless the sense changes
+- Leaves extra token headroom per chunk so heavy-footnote sections stay intact
+- Uses a low sampling temperature for flashcard-friendly, consistent explanations
 
 - Outputs `.txt` files with **Obsidian-style** footnotes like:
 
@@ -51,8 +53,28 @@ She kept her composure[^1] even as the storm raged outside.
 | 🌍    | Culture            | Social/cultural context                  |
 | 🧩    | Interpretation     | Psychological/implicit logic             |
 | ⏳    | Tense/Aspect       | Tense, mood, aspect, subjunctive etc.    |
-| 📖    | Literary Device    | Literary/rhetorical technique            |
 | 🇯🇵    | JP Gloss           | Japanese gloss if helpful after English  |
+
+Each footnote definition **must start with exactly one** of the emojis above.
+
+---
+
+## ♻️ Resume & Memory
+
+- Each chunk is cached under `<input>_chunks/`. Re-running without `--no-resume` skips finished chunks so you can recover from API hiccups quickly.
+- A companion `<input>_vocab_memory.json` stores roughly the last 200 annotated terms. Only the most recent entries are sent to the model, nudging it to annotate genuinely new vocabulary.
+- When the final annotated file already exists, the CLI asks whether to overwrite it or keep both (the new file gets an incremental suffix).
+
+---
+
+## 🛠️ Configuration
+
+| Setting | How to change | Default | Purpose |
+|---------|---------------|---------|---------|
+| `--chunk-tokens` | CLI flag | `3000` | Base token cap per chunk before annotations are added. |
+| `FOOTNOTE_MARGIN_TOKENS` | Env var | `400` | Reserved annotation budget; effective cap is `chunk_tokens - margin` (never below 200). |
+| `ANNOTATION_TEMPERATURE` | Env var | `0.3` | Sampling temperature for annotation prompts; lower values reduce wording drift. |
+| `KEEP_CHUNKS` | Env var (`1/true/yes`) | disabled | Keep chunk cache files after a successful run for inspection. |
 
 ---
 
@@ -79,7 +101,7 @@ echo "OPENAI_API_KEY=your_api_key" > .env
 python -m annotate your_text.txt
 ```
 
-Output will be saved as `your_text_annotated.txt`.
+Output will be saved as `your_text_annotated.txt` (or `*_annotated_1.txt`, `*_annotated_2.txt`, ... if you choose to keep existing files).
 
 ---
 
