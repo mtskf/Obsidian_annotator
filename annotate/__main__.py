@@ -128,29 +128,46 @@ def _make_request_headers() -> dict:
         headers["OpenAI-Organization"] = OPENAI_ORGANIZATION
     return headers
 
-def _messages_to_responses_input(messages: List[dict]) -> List[dict]:
-    formatted = []
+def _flatten_message_content(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                if item.get("type") == "text" and "text" in item:
+                    parts.append(str(item["text"]))
+                elif "text" in item:
+                    parts.append(str(item["text"]))
+            else:
+                parts.append(str(item))
+        return "\n".join(parts)
+    return str(content)
+
+
+def _prepare_responses_io(messages: List[dict]) -> Tuple[str, List[dict]]:
+    instructions_parts: List[str] = []
+    formatted_messages: List[dict] = []
+
     for message in messages:
         role = message.get("role", "user")
-        content = message.get("content", "")
-        segments = []
-        if isinstance(content, str):
-            segments.append({"type": "text", "text": content})
-        elif isinstance(content, list):
-            for part in content:
-                if isinstance(part, str):
-                    segments.append({"type": "text", "text": part})
-                elif isinstance(part, dict):
-                    if part.get("type") == "text" and "text" in part:
-                        segments.append({"type": "text", "text": part["text"]})
-                    elif "text" in part:
-                        segments.append({"type": "text", "text": str(part["text"])})
-                else:
-                    segments.append({"type": "text", "text": str(part)})
+        text = _flatten_message_content(message.get("content", ""))
+
+        if role == "system":
+            instructions_parts.append(text)
+            continue
+
+        if role == "assistant":
+            content_segments = [{"type": "output_text", "text": text}]
         else:
-            segments.append({"type": "text", "text": str(content)})
-        formatted.append({"role": role, "content": segments})
-    return formatted
+            content_segments = [{"type": "input_text", "text": text}]
+
+        formatted_messages.append({"role": role, "content": content_segments})
+
+    instructions = "\n".join(instructions_parts).strip() if instructions_parts else ""
+    return instructions, formatted_messages
 
 def _post_responses_stream(serialized_payload: Union[str, bytes]) -> str:
     payload_bytes = serialized_payload.encode("utf-8") if isinstance(serialized_payload, str) else serialized_payload
@@ -466,12 +483,15 @@ def call_chat_with_backoff(messages, temperature=0.5, max_retries=6):
     """
     Exponential backoff with jitter for anticipated 429/5xx responses.
     """
+    instructions, formatted_input = _prepare_responses_io(messages)
     payload = {
         "model": MODEL_NAME,
-        "input": _messages_to_responses_input(messages),
+        "input": formatted_input,
         "temperature": temperature,
         "stream": True,
     }
+    if instructions:
+        payload["instructions"] = instructions
     serialized_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     delay = 1.5
     for attempt in range(max_retries):
