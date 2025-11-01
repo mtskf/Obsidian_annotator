@@ -23,9 +23,9 @@ if not api_key:
 client = OpenAI(api_key=api_key, timeout=60)
 
 # モデル/チャンク設定
-MODEL_NAME = "gpt-4o"
+MODEL_NAME = "gpt-4.1"
 # (1) トークン数チャンク分割の上限（入力側目安）
-CHUNK_TOKENS = 3000
+CHUNK_TOKENS = 2600
 ANNOTATION_TEMPERATURE = float(os.getenv("ANNOTATION_TEMPERATURE", "0.3"))
 
 # 出力まとめファイル名サフィックス
@@ -43,7 +43,7 @@ VOCAB_MEMORY_STORE_LIMIT = 200
 VOCAB_MEMORY_SUFFIX = "_vocab_memory.json"
 
 # フットノート用のトークン余白（注釈が増えても崩れないように入力を絞る）
-FOOTNOTE_MARGIN_TOKENS = max(0, int(os.getenv("FOOTNOTE_MARGIN_TOKENS", "400")))
+FOOTNOTE_MARGIN_TOKENS = max(0, int(os.getenv("FOOTNOTE_MARGIN_TOKENS", "600")))
 MIN_EFFECTIVE_CHUNK_TOKENS = 200
 
 # 正規表現（参照/定義）
