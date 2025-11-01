@@ -70,6 +70,7 @@ Each footnote definition **must start with exactly one** of the emojis above.
 - Each chunk is cached under `<input>_chunks/`. Re-running without `--no-resume` skips finished chunks so you can recover from API hiccups quickly.
 - A companion `<input>_vocab_memory.json` stores roughly the last 200 annotated terms. Only the most recent entries are sent to the model, nudging it to annotate genuinely new vocabulary.
 - When the final annotated file already exists, the CLI asks whether to overwrite it or keep both (the new file gets an incremental suffix).
+- If a chunk times out twice in a row, the tool automatically splits it into smaller fallback chunks and resumes processing so long passages do not block the run.
 
 ---
 
@@ -83,6 +84,8 @@ Each footnote definition **must start with exactly one** of the emojis above.
 | `OPENAI_TIMEOUT` | Env var | `dynamic` (≈ max(60, min(180, `0.03 * chunk_tokens`))) | Override the per-request timeout if you need longer or shorter waits. |
 | `ANNOTATION_TEMPERATURE` | Env var | `0.3` | Sampling temperature for annotation prompts; lower values reduce wording drift. |
 | `KEEP_CHUNKS` | Env var (`1/true/yes`) | disabled | Keep chunk cache files after a successful run for inspection. |
+| `OPENAI_BASE_URL` | Env var | `https://api.openai.com/v1` | Point to a proxy or compatible endpoint if you self-host the API. |
+| `OPENAI_ORGANIZATION` | Env var | unset | Optional header for organisation-scoped OpenAI keys. |
 
 ---
 
