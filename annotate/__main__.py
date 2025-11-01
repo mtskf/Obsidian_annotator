@@ -66,6 +66,8 @@ ALLOWED_EMOJIS: Tuple[str, ...] = (
 ALLOWED_EMOJI_INLINE = "".join(ALLOWED_EMOJIS)
 EMOJI_LEGEND_TEXT = "📚 vocab / 💓 emotion / 🔧 grammar / 🧠 nuance / 🗝️ symbolism / 🇯🇵 JP gloss / 🌍 culture / 🧩 interpretation / ⏳ tense"
 
+SHRINK_FACTORS = (0.9, 0.75, 0.6)
+
 # Timeout settings (scaled for GPT-4.1 throughput)
 def _default_api_timeout() -> int:
     # Roughly 30ms per input token plus a safety margin, clamped to reasonable bounds
@@ -620,6 +622,42 @@ def make_prompt(chunk: str, genre_guidance: str, recent_vocab: List[str]) -> str
         chunk=chunk,
     )
 
+
+def _plan_shrunk_subchunks(chunk_text: str) -> List[str]:
+    for factor in SHRINK_FACTORS:
+        new_limit = max(MIN_EFFECTIVE_CHUNK_TOKENS, int(CHUNK_TOKENS * factor))
+        if new_limit >= CHUNK_TOKENS:
+            continue
+        subchunks = split_into_token_chunks(chunk_text, max_tokens=new_limit, model=MODEL_NAME)
+        if len(subchunks) > 1 and any(sub.strip() for sub in subchunks):
+            return subchunks
+    return []
+
+
+def _annotate_shrunk_subchunks(
+    subchunks: List[str],
+    guidance: str,
+    memory: "VocabMemory",
+    chunk_idx: int,
+    total_chunks: int,
+) -> str:
+    annotated_parts = []
+    for sub_idx, sub_text in enumerate(subchunks, start=1):
+        logging.info(
+            f"[{chunk_idx}/{total_chunks}] fallback subchunk {sub_idx}/{len(subchunks)} annotating..."
+        )
+        recent_vocab = memory.recent(VOCAB_MEMORY_PROMPT_LIMIT)
+        sub_prompt = make_prompt(sub_text, guidance, recent_vocab)
+        annotated = annotate_chunk_with_prompt(sub_text, sub_prompt)
+        annotated_norm, _ = normalize_footnotes_safe(annotated, start=1)
+        annotated_parts.append(annotated_norm)
+        if memory.update_from_text(annotated_norm):
+            memory.save()
+
+    combined = "\n\n".join(annotated_parts)
+    combined_norm, _ = normalize_footnotes_safe(combined, start=1)
+    return combined_norm
+
 # =========================================
 # (4) Annotation call with backoff + (2) source preservation check
 # =========================================
@@ -742,6 +780,35 @@ def process_file(file_path: str, resume: bool = True):
             except Exception as e:
                 last_err = e
                 logging.warning(f"annotate retry {tries}/3 due to: {e}")
+
+                # After two consecutive failures (usually long timeouts), shrink the chunk and retry.
+                is_timeout = "timeout" in str(e).lower()
+                if tries >= 2 and is_timeout:
+                    subchunks = _plan_shrunk_subchunks(chunk)
+                    if subchunks:
+                        logging.info(
+                            f"Timeout persists; shrinking chunk {i} into {len(subchunks)} subchunks"
+                        )
+                        try:
+                            combined_norm = _annotate_shrunk_subchunks(
+                                subchunks,
+                                guidance,
+                                memory,
+                                chunk_idx=i,
+                                total_chunks=len(chunks),
+                            )
+                            cpath.write_text(combined_norm, encoding="utf-8")
+                            success = True
+                            break
+                        except Exception as shrink_err:
+                            last_err = shrink_err
+                            logging.warning(
+                                f"Fallback subchunk annotation failed: {shrink_err}"
+                            )
+
+                if success:
+                    break
+
                 time.sleep(1.2 * tries + random.uniform(0, 0.5))
         if not success:
             raise RuntimeError(f"Failed to annotate chunk {i}: {last_err}")

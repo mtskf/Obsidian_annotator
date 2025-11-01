@@ -33,6 +33,7 @@ It reads `.txt` files, splits them into ~700-word chunks, auto-detects the **gen
 - Reuses pre-serialized OpenAI payloads so retry loops avoid redundant work
 - Auto-scales OpenAI timeouts for GPT-4.1 so long chunks finish reliably
 - Streams via the OpenAI Responses API for tighter latency and clearer errors
+- Auto-shrinks problematic chunks on repeated timeouts to keep runs moving
 
 - Outputs `.txt` files with **Obsidian-style** footnotes like:
 
