@@ -6,7 +6,7 @@ import random
 import logging
 import shutil
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Tuple, Set
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -171,72 +171,113 @@ def validate_footnote_emojis(text: str) -> bool:
             return False
     return True
 
+class VocabMemory:
+    """
+    Tracks recently annotated vocabulary to avoid redundant glosses across chunks.
+    """
+
+    def __init__(self, path: Path, store_limit: int = VOCAB_MEMORY_STORE_LIMIT):
+        self.path = path
+        self.store_limit = store_limit
+        self.terms: List[str] = []
+        self._lower: Set[str] = set()
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception as e:
+            logging.warning(f"Failed to load vocab memory {self.path}: {e}")
+            return
+
+        if not isinstance(data, list):
+            logging.warning(f"Invalid vocab memory format in {self.path} (expected list).")
+            return
+
+        filtered: List[str] = []
+        seen: Set[str] = set()
+        for item in data:
+            if not isinstance(item, str):
+                continue
+            clean = item.strip()
+            if not clean:
+                continue
+            key = clean.lower()
+            if key in seen:
+                continue
+            filtered.append(clean)
+            seen.add(key)
+
+        if len(filtered) > self.store_limit:
+            filtered = filtered[-self.store_limit:]
+
+        self.terms = filtered
+        self._lower = {term.lower() for term in self.terms}
+
+    def save(self) -> None:
+        try:
+            payload = self.terms[-self.store_limit:]
+            self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as e:
+            logging.warning(f"Failed to save vocab memory {self.path}: {e}")
+
+    def recent(self, limit: int) -> List[str]:
+        if limit <= 0:
+            return []
+        return self.terms[-limit:].copy()
+
+    def update_from_text(self, text: str) -> bool:
+        terms = self.extract_terms(text)
+        return self._add_terms(terms)
+
+    def _add_terms(self, terms: List[str]) -> bool:
+        updated = False
+        for term in terms:
+            clean = term.strip()
+            if not clean:
+                continue
+            key = clean.lower()
+            if key in self._lower:
+                continue
+            self.terms.append(clean)
+            self._lower.add(key)
+            updated = True
+
+        if len(self.terms) > self.store_limit:
+            self.terms = self.terms[-self.store_limit:]
+            self._lower = {term.lower() for term in self.terms}
+
+        return updated
+
+    @staticmethod
+    def extract_terms(text: str) -> List[str]:
+        terms: List[str] = []
+        for match in FOOTNOTE_DEF_RE.finditer(text):
+            content = match.group(1).lstrip()
+            if not content:
+                continue
+            stripped = content
+            for emoji in EMOJI_PREFIXES:
+                if stripped.startswith(emoji):
+                    stripped = stripped[len(emoji):].lstrip()
+                    break
+            if not stripped:
+                continue
+            candidate = stripped
+            for sep in (":", "：", " - ", " — ", " – ", "—", "–"):
+                idx = candidate.find(sep)
+                if idx != -1:
+                    candidate = candidate[:idx]
+                    break
+            term = candidate.strip()
+            if term:
+                terms.append(term)
+        return terms
+
 def vocab_memory_path(input_path: Path) -> Path:
     return input_path.with_name(input_path.stem + VOCAB_MEMORY_SUFFIX)
-
-def load_vocab_memory(path: Path) -> List[str]:
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            terms = [str(t) for t in data if isinstance(t, str)]
-            if len(terms) > VOCAB_MEMORY_STORE_LIMIT:
-                terms = terms[-VOCAB_MEMORY_STORE_LIMIT:]
-            return terms
-    except Exception as e:
-        logging.warning(f"Failed to load vocab memory {path}: {e}")
-    return []
-
-def save_vocab_memory(path: Path, terms: List[str]) -> None:
-    try:
-        trimmed = terms[-VOCAB_MEMORY_STORE_LIMIT:]
-        path.write_text(json.dumps(trimmed, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception as e:
-        logging.warning(f"Failed to save vocab memory {path}: {e}")
-
-def update_vocab_memory(memory_terms: List[str], memory_lower: set, new_terms: List[str]) -> bool:
-    updated = False
-    for term in new_terms:
-        clean = term.strip()
-        if not clean:
-            continue
-        key = clean.lower()
-        if key in memory_lower:
-            continue
-        memory_terms.append(clean)
-        memory_lower.add(key)
-        updated = True
-    if len(memory_terms) > VOCAB_MEMORY_STORE_LIMIT:
-        # Keep only the most recent entries
-        memory_terms[:] = memory_terms[-VOCAB_MEMORY_STORE_LIMIT:]
-        memory_lower.clear()
-        memory_lower.update(t.lower() for t in memory_terms)
-    return updated
-
-def extract_vocab_terms(text: str) -> List[str]:
-    terms = []
-    for match in FOOTNOTE_DEF_RE.finditer(text):
-        content = match.group(1).lstrip()
-        if not content:
-            continue
-        stripped = content
-        for emoji in EMOJI_PREFIXES:
-            if stripped.startswith(emoji):
-                stripped = stripped[len(emoji):].lstrip()
-                break
-        if not stripped:
-            continue
-        candidate = stripped
-        for sep in (":", "：", " - ", " — ", " – ", "—", "–"):
-            idx = candidate.find(sep)
-            if idx != -1:
-                candidate = candidate[:idx]
-                break
-        term = candidate.strip()
-        if term:
-            terms.append(term)
-    return terms
 
 # =========================================
 # (3) 脚注番号の安全正規化（初出順で採番＋右→左置換）
@@ -480,8 +521,7 @@ def process_file(file_path: str, resume: bool = True):
     cache_dir = cache_dir_for_file(input_path)
     cache_dir.mkdir(exist_ok=True)
     memory_path = vocab_memory_path(input_path)
-    memory_terms = load_vocab_memory(memory_path)
-    memory_lower = {t.lower() for t in memory_terms}
+    memory = VocabMemory(memory_path, VOCAB_MEMORY_STORE_LIMIT)
 
     if output_path.exists():
         logging.warning(f"Output exists: {output_path.name}")
@@ -511,12 +551,12 @@ def process_file(file_path: str, resume: bool = True):
         if resume and cpath.exists() and cpath.stat().st_size > 0:
             logging.info(f"[{i}/{len(chunks)}] cache hit -> skip")
             cached_text = cpath.read_text(encoding="utf-8")
-            if update_vocab_memory(memory_terms, memory_lower, extract_vocab_terms(cached_text)):
-                save_vocab_memory(memory_path, memory_terms)
+            if memory.update_from_text(cached_text):
+                memory.save()
             continue
 
         logging.info(f"[{i}/{len(chunks)}] annotating...")
-        recent_vocab = memory_terms[-VOCAB_MEMORY_PROMPT_LIMIT:]
+        recent_vocab = memory.recent(VOCAB_MEMORY_PROMPT_LIMIT)
         # プロンプト生成
         prompt = make_prompt(chunk, guidance, recent_vocab)
 
@@ -531,8 +571,8 @@ def process_file(file_path: str, resume: bool = True):
                 # (3) チャンク内の脚注番号の被りを先に正規化（後で全体再正規化するが安全のため）
                 annotated_norm, _ = normalize_footnotes_safe(annotated, start=1)
                 cpath.write_text(annotated_norm, encoding="utf-8")
-                if update_vocab_memory(memory_terms, memory_lower, extract_vocab_terms(annotated_norm)):
-                    save_vocab_memory(memory_path, memory_terms)
+                if memory.update_from_text(annotated_norm):
+                    memory.save()
                 success = True
             except Exception as e:
                 last_err = e
@@ -557,7 +597,7 @@ def process_file(file_path: str, resume: bool = True):
         combined_chunks.append(chunk_norm)
     combined = "\n\n".join(combined_chunks)
 
-    save_vocab_memory(memory_path, memory_terms)
+    memory.save()
 
     output_path.write_text(combined, encoding="utf-8")
     logging.info(f"✅ Annotated output saved to: {output_path}")
