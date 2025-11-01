@@ -5,6 +5,7 @@ import json
 import random
 import logging
 import shutil
+from collections import OrderedDict
 from pathlib import Path
 from typing import List, Tuple, Set
 
@@ -46,6 +47,9 @@ VOCAB_MEMORY_SUFFIX = "_vocab_memory.json"
 FOOTNOTE_MARGIN_TOKENS = max(0, int(os.getenv("FOOTNOTE_MARGIN_TOKENS", "300")))
 MIN_EFFECTIVE_CHUNK_TOKENS = 200
 
+# Token counting cache settings
+TOKEN_COUNT_CACHE_SIZE = max(32, int(os.getenv("TOKEN_COUNT_CACHE_SIZE", "4096")))
+
 # Regular expressions for references/definitions
 REF_PATTERN = re.compile(r"\[\^(\d+)\](?!:)")   # [^n]
 DEF_PATTERN = re.compile(r"\[\^(\d+)\]:")       # [^n]:
@@ -53,17 +57,33 @@ DEF_PATTERN = re.compile(r"\[\^(\d+)\]:")       # [^n]:
 # tiktoken support (fallback to word count if unavailable)
 try:
     import tiktoken
-    def count_tokens(s: str, model: str = MODEL_NAME) -> int:
+    TIKTOKEN_AVAILABLE = True
+except Exception:
+    TIKTOKEN_AVAILABLE = False
+
+_token_count_cache: "OrderedDict[Tuple[str, str], int]" = OrderedDict()
+
+def _count_tokens_uncached(s: str, model: str = MODEL_NAME) -> int:
+    if TIKTOKEN_AVAILABLE:
         try:
             enc = tiktoken.encoding_for_model(model)
         except Exception:
             enc = tiktoken.get_encoding("cl100k_base")
         return len(enc.encode(s))
-    TIKTOKEN_AVAILABLE = True
-except Exception:
-    TIKTOKEN_AVAILABLE = False
-    def count_tokens(s: str, model: str = MODEL_NAME) -> int:
-        return max(1, len(s.split()))  # Rough fallback
+    return max(1, len(s.split()))  # Rough fallback
+
+def count_tokens(s: str, model: str = MODEL_NAME) -> int:
+    key = (model, s)
+    cached = _token_count_cache.get(key)
+    if cached is not None:
+        _token_count_cache.move_to_end(key)
+        return cached
+
+    tokens = _count_tokens_uncached(s, model)
+    _token_count_cache[key] = tokens
+    if len(_token_count_cache) > TOKEN_COUNT_CACHE_SIZE:
+        _token_count_cache.popitem(last=False)
+    return tokens
 
 # =========================================
 # (1) Safe chunking based on token counts

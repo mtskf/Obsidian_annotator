@@ -29,6 +29,7 @@ It reads `.txt` files, splits them into ~700-word chunks, auto-detects the **gen
 - Leaves extra token headroom per chunk so heavy-footnote sections stay intact
 - Uses a low sampling temperature for flashcard-friendly, consistent explanations
 - Includes strict GPT-4.1 editing safeguards so the original text remains untouched
+- Caches token counts so repeated chunking stays fast even on large inputs
 
 - Outputs `.txt` files with **Obsidian-style** footnotes like:
 
@@ -74,6 +75,7 @@ Each footnote definition **must start with exactly one** of the emojis above.
 |---------|---------------|---------|---------|
 | `--chunk-tokens` | CLI flag | `3400` | Base token cap per chunk before annotations are added (tuned for GPT-4.1). |
 | `FOOTNOTE_MARGIN_TOKENS` | Env var | `300` | Reserved annotation budget; effective cap is `chunk_tokens - margin` (never below 200). |
+| `TOKEN_COUNT_CACHE_SIZE` | Env var | `4096` | Max entries in the token-count LRU cache (set higher for many repeated paragraphs). |
 | `ANNOTATION_TEMPERATURE` | Env var | `0.3` | Sampling temperature for annotation prompts; lower values reduce wording drift. |
 | `KEEP_CHUNKS` | Env var (`1/true/yes`) | disabled | Keep chunk cache files after a successful run for inspection. |
 
