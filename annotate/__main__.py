@@ -26,6 +26,7 @@ client = OpenAI(api_key=api_key, timeout=60)
 MODEL_NAME = "gpt-4o"
 # (1) トークン数チャンク分割の上限（入力側目安）
 CHUNK_TOKENS = 3000
+ANNOTATION_TEMPERATURE = float(os.getenv("ANNOTATION_TEMPERATURE", "0.3"))
 
 # 出力まとめファイル名サフィックス
 OUTPUT_SUFFIX = "_annotated.txt"
@@ -430,7 +431,7 @@ def annotate_chunk_with_prompt(chunk: str, prompt_template: str) -> str:
         )},
         {"role": "user", "content": prompt_template},
     ]
-    resp = call_chat_with_backoff(messages, temperature=0.5)
+    resp = call_chat_with_backoff(messages, temperature=ANNOTATION_TEMPERATURE)
     content = resp.choices[0].message.content or ""
     if not content:
         raise RuntimeError("Empty response from OpenAI")
