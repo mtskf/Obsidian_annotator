@@ -470,7 +470,6 @@ def call_chat_with_backoff(messages, temperature=0.5, max_retries=6):
         "model": MODEL_NAME,
         "input": _messages_to_responses_input(messages),
         "temperature": temperature,
-        "modalities": ["text"],
         "stream": True,
     }
     serialized_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
