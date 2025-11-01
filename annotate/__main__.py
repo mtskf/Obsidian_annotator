@@ -51,6 +51,21 @@ MIN_EFFECTIVE_CHUNK_TOKENS = 200
 # Token counting cache settings
 TOKEN_COUNT_CACHE_SIZE = max(32, int(os.getenv("TOKEN_COUNT_CACHE_SIZE", "4096")))
 
+# Emoji configuration (kept concise for GPT-4.1 prompts)
+ALLOWED_EMOJIS: Tuple[str, ...] = (
+    "📚",
+    "💓",
+    "🔧",
+    "🧠",
+    "🗝️",
+    "🇯🇵",
+    "🌍",
+    "🧩",
+    "⏳",
+)
+ALLOWED_EMOJI_INLINE = "".join(ALLOWED_EMOJIS)
+EMOJI_LEGEND_TEXT = "📚 vocab / 💓 emotion / 🔧 grammar / 🧠 nuance / 🗝️ symbolism / 🇯🇵 JP gloss / 🌍 culture / 🧩 interpretation / ⏳ tense"
+
 # Timeout settings (scaled for GPT-4.1 throughput)
 def _default_api_timeout() -> int:
     # Roughly 30ms per input token plus a safety margin, clamped to reasonable bounds
@@ -171,17 +186,7 @@ FOOTNOTE_DEF_BLOCK_RE = re.compile(
 )
 FOOTNOTE_DEF_RE = re.compile(r"^\[\^\d+\]:(.*)$", re.MULTILINE)
 
-EMOJI_PREFIXES = (
-    "📚",  # vocab
-    "💓",  # emotion
-    "🔧",  # grammar
-    "🧠",  # idiom/nuance
-    "🗝️",  # symbolism
-    "🇯🇵",  # JP gloss
-    "🌍",  # culture
-    "🧩",  # interpretation
-    "⏳",  # tense/aspect
-)
+EMOJI_PREFIXES = ALLOWED_EMOJIS
 
 def strip_footnotes_for_compare(text: str) -> str:
     """Remove references and definitions, then normalize whitespace for comparison."""
@@ -483,7 +488,7 @@ Output format (strict):
 - Do NOT add any headings, labels, quotes, code fences, or explanations.
 - The output must be: the original text with inline [^n] markers, then a blank line, then footnote definitions.
 - You may only insert [^n] markers into the original text and append new footnote definition lines; every other character (including whitespace and punctuation) must remain identical to the input chunk.
-- Start every footnote definition with exactly one emoji from: 📚 💓 🔧 🧠 🗝️ 🇯🇵 🌍 🧩 ⏳.
+- Start every footnote definition with exactly one emoji from {allowed_emojis}.
 """.strip()
 
 ANNOTATION_PROMPT_TEMPLATE_BASE = """Your role is to help me quickly and deeply understand English texts while improving my English skills.
@@ -501,7 +506,7 @@ Rules (hard):
 3) Keep grammar notes SHORT; add only when structure itself blocks understanding.
 4) Use Obsidian footnotes strictly: inline [^n], and definitions at the end as "[^n]: ...".
 5) Provide brief Japanese gloss ONLY when it meaningfully improves understanding (subtle nuance, culture-specific usage, false friends, tricky polysemy, or idiomatic sense). Keep it short. If plain English is sufficient, omit Japanese.
-6) Begin EVERY footnote definition with exactly one emoji chosen from: 📚, 💓, 🔧, 🧠, 🗝️, 🇯🇵, 🌍, 🧩, ⏳. No emoji → invalid.
+6) Begin EVERY footnote definition with exactly one emoji chosen from {allowed_emojis}. No emoji → invalid.
 7) Do NOT invent or paraphrase content not present verbatim in the input; annotate only what actually appears in the text.
 8) Before submitting, double-check that the body text matches the input exactly (apart from inserted [^n] markers) and that all footnotes start with an allowed emoji.
 
@@ -527,8 +532,7 @@ Rules (hard):
 📝 Annotation style:
 - Add footnote markers (e.g. [^1]) immediately after the word or phrase.
 - Write footnotes at the end of the chunk in Obsidian style.
-- Emojis:
-  📚 vocab, 💓 emotion, 🔧 grammar, 🧠 idiom/nuance, 🗝️ symbolism, 🇯🇵 JP gloss, 🌍 culture, 🧩 interpretation, ⏳ tense/aspect
+- Emoji legend: {emoji_legend}
 - Keep each annotation concise but informative.
 
 ✍️ Text to annotate:
@@ -543,11 +547,15 @@ def make_prompt(chunk: str, genre_guidance: str, recent_vocab: List[str]) -> str
             "🚫 Recently annotated vocabulary — skip unless the context clearly expresses a new sense: "
             + ", ".join(recent_vocab)
         )
-    return (
-        ANNOTATION_PROMPT_TEMPLATE_BASE
-        .replace("{genre_guidance}", genre_guidance)
-        .replace("{output_format_guard}", OUTPUT_FORMAT_GUARD)
-    ).format(chunk=chunk, recent_vocab_block=recent_block)
+    formatted_guard = OUTPUT_FORMAT_GUARD.format(allowed_emojis=ALLOWED_EMOJI_INLINE)
+    return ANNOTATION_PROMPT_TEMPLATE_BASE.format(
+        genre_guidance=genre_guidance,
+        output_format_guard=formatted_guard,
+        recent_vocab_block=recent_block,
+        allowed_emojis=ALLOWED_EMOJI_INLINE,
+        emoji_legend=EMOJI_LEGEND_TEXT,
+        chunk=chunk,
+    )
 
 # =========================================
 # (4) Annotation call with backoff + (2) source preservation check
@@ -561,7 +569,7 @@ def annotate_chunk_with_prompt(chunk: str, prompt_template: str) -> str:
             "Preserve the input text verbatim: you may only insert inline [^n] markers in-place and append footnote definition lines after the body. "
             "Never delete, reorder, or alter any existing characters, punctuation, whitespace, or line breaks. "
             "Before replying, compare the input and your draft output to ensure they match character-for-character apart from the allowed insertions. "
-            "Every footnote definition must begin with exactly one emoji from this allowed set: 📚 💓 🔧 🧠 🗝️ 🇯🇵 🌍 🧩 ⏳. "
+            f"Every footnote definition must begin with exactly one emoji from this allowed set: {ALLOWED_EMOJI_INLINE}. "
             "If you cannot comply, reply with `ERROR: unable to annotate`."
         )},
         {"role": "user", "content": prompt_template},
