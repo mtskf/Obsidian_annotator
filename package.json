@@ -1,0 +1,22 @@
+{
+  "name": "obsidian-annotator",
+  "version": "2.0.0",
+  "description": "GPT-powered inline annotation CLI for Obsidian footnotes (Node.js port)",
+  "type": "module",
+  "bin": {
+    "obsidian-annotator": "./src/index.mjs"
+  },
+  "scripts": {
+    "start": "node ./src/index.mjs",
+    "annotate": "node ./src/index.mjs"
+  },
+  "keywords": [
+    "obsidian",
+    "annotation",
+    "gpt",
+    "footnotes"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {}
+}

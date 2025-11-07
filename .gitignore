@@ -1,54 +1,61 @@
-# Byte-compiled / optimized / DLL files
-__pycache__/
-*.py[cod]
-*$py.class
-*.py.bk
+# =============================
+# Node / npm / tooling
+# =============================
+node_modules/
+.npm/
+.nvm/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.tsbuildinfo
+.eslintcache
+.stylelintcache
+.parcel-cache/
+.turbo/
+.next/
+.nuxt/
+.cache/
+coverage/
+.nyc_output/
+dist/
+build/
 
-# Virtual environment
-venv/
+# =============================
+# Env/config secrets
+# =============================
 .env
+.env.*
+!.env.example
 
-# Environment variables
-.env
-
-# VSCode settings
+# =============================
+# Editor & IDE
+# =============================
 .vscode/
-
-# PyCharm settings
 .idea/
-
-# Mac system files
+*.swp
+*.swo
 .DS_Store
+Thumbs.db
 
-# Test output files
+# =============================
+# Test / log / temp output
+# =============================
 *.log
 *.out
 *.tmp
-
-# Annotated output
-*_annotated.txt
-books/
-
-# Jupyter Notebook checkpoints (if used)
-.ipynb_checkpoints/
-
-# Build artifacts
-build/
-dist/
-*.egg-info/
-
-# Python cache
 *.cache
-
-# MyPy
-.mypy_cache/
-
-# Pytest
 .cache/
 
-# Coverage reports
-htmlcov/
-.coverage
+# =============================
+# Generated annotation assets
+# =============================
+*_annotated.txt
+*_chunks/
+*_vocab_memory.json
+books/
 
-# Local scripts or temp files
-local_*.py
+# =============================
+# Notebooks / scratch
+# =============================
+.ipynb_checkpoints/

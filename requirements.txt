@@ -1,9 +1,0 @@
-# === Core ===
-python-dotenv>=1.0.0
-openai>=1.13.0
-tiktoken>=0.7.0
-
-# === Utilities ===
-requests>=2.31.0
-tenacity>=8.2.2     # （任意）バックオフをtenacityで拡張したい場合に備えて
-tqdm>=4.66.0        # （任意）進捗バーを出したい場合に便利

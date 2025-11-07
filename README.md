@@ -67,8 +67,9 @@ Each footnote definition **must start with exactly one** of the emojis above.
 
 ## ♻️ Resume & Memory
 
-- Each chunk is cached under `<input>_chunks/`. Re-running without `--no-resume` skips finished chunks so you can recover from API hiccups quickly.
-- A companion `<input>_vocab_memory.json` stores roughly the last 200 annotated terms. Only the most recent entries are sent to the model, nudging it to annotate genuinely new vocabulary.
+- Each chunk is cached under `.cache/<input_name>_chunks/` (input path is sanitised). Re-running without `--no-resume` skips finished chunks so you can recover from API hiccups quickly.
+- If GPT output fails validation, the raw response is saved under `.cache/<input_name>_chunks/failed/` (`<chunk>_<attempt>.md`) so you can diff what went wrong.
+- A temporary `.cache/<input_name>_vocab_memory.json` stores roughly the last 200 annotated terms during a run (auto-deleted at completion). Only the most recent entries are sent to the model, nudging it to annotate genuinely new vocabulary.
 - When the final annotated file already exists, the CLI asks whether to overwrite it or keep both (the new file gets an incremental suffix).
 - If a chunk times out twice in a row, the tool automatically splits it into smaller fallback chunks and resumes processing so long passages do not block the run.
 
@@ -96,12 +97,8 @@ Each footnote definition **must start with exactly one** of the emojis above.
 git clone https://github.com/mtskf/Obsidian_annotator.git
 cd Obsidian_annotator
 
-# Optional: Create a virtual environment
-python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
+# Install Node dependencies
+npm install
 
 # Add your OpenAI key to .env
 echo "OPENAI_API_KEY=your_api_key" > .env
@@ -109,10 +106,12 @@ echo "OPENAI_API_KEY=your_api_key" > .env
 # ⚠️ Make sure the .env file exists and contains a valid key. The program will exit if the key is missing.
 
 # Run the annotator on a text file
-python -m annotate your_text.txt
+npm run annotate -- books/sample.txt
+# or invoke the binary directly
+node ./src/index.mjs books/sample.txt
 ```
 
-Output will be saved as `your_text_annotated.txt` (or `*_annotated_1.txt`, `*_annotated_2.txt`, ... if you choose to keep existing files).
+Output will be saved as `your_text_annotated.txt` (or `*_annotated_1.txt`, `*_annotated_2.txt`, ... if you choose to keep existing files). The CLI requires Node.js 18+ (built-in `fetch`).
 
 ---
 
